@@ -2,42 +2,10 @@ import { RING, FLOOR, clamp } from './arena.mjs';
 import { attackTimeline } from './match.mjs';
 import { drawPixelText } from './pixel-text.mjs';
 import { canRefereeCount } from './referee.mjs';
-import { ROSTER } from './roster.mjs';
+export { loadArt } from './assets.mjs';
 
-const asset = (name) => new URL(`assets/${name}`, import.meta.url);
 const mix = (a, b, amount) => a + (b - a) * amount;
 const ropeOffset = { left: [-9, 0], right: [9, 0], back: [0, -5], front: [0, 6] };
-
-function loadImage(filename) {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error(`Unable to load ${filename}`));
-    image.src = asset(filename);
-  });
-}
-
-export async function loadArt() {
-  const response = await fetch(asset('frames.json'));
-  if (!response.ok) throw new Error('Unable to load sprite data');
-  const { arenas, clips, strides } = await response.json();
-  const entries = await Promise.all(Object.entries(arenas).map(async ([id, arena]) => {
-    const [base, apron, crowd] = await Promise.all([
-      loadImage(`${id}.png`),
-      loadImage(`${id}-apron.png`),
-      loadImage(`${id}-crowd.png`)
-    ]);
-    return [id, { ...arena, images: { base, apron, crowd } }];
-  }));
-  const [atlas, avatars] = await Promise.all([
-    loadImage('wrestlers.png'),
-    Promise.all(Object.keys(ROSTER).map(async (id) => {
-      const portrait = await loadImage(`${id}-avatar.png`).catch(() => loadImage(`${id}-profile.png`));
-      return [id, portrait.src];
-    }))
-  ]);
-  return { arenas: Object.fromEntries(entries), clips, strides, atlas, avatars: Object.fromEntries(avatars) };
-}
 
 export function drawArenaBackdrop(ctx, arena, frame) {
   const { rect: [x, y, tileWidth, tileHeight], columns } = arena.crowd;

@@ -681,6 +681,7 @@ function receiveAttack(match, fighter, attack) {
 }
 
 function beginHold(match, index, contact) {
+  if (match.clock === 0) return;
   const attacker = match.fighters[index];
   const defender = match.fighters[1 - index];
   match.hold = {
@@ -1448,8 +1449,10 @@ export function stepMatch(match, command = {}, dt = STEP) {
   match.elapsed += dt;
   match.clock = Math.max(0, match.clock - dt);
   if (match.clock < EPSILON) match.clock = 0;
-  // A step that crosses the end of the stagger only moves the referee for the time left in that step.
-  const refereeDt = referee.phase === 'staggered' ? clamp(match.elapsed - referee.until, 0, dt) : dt;
+  let refereeDt = canRefereeCount(referee) ? dt : 0;
+  if (!referee.interaction && (referee.phase === 'staggered' || referee.phase === 'down')) {
+    refereeDt = clamp(match.elapsed - referee.until, 0, dt);
+  }
   advanceReferee(referee, match.elapsed);
   if (match.impacts.length) {
     match.impacts = match.impacts.filter((impact) => impact.until > match.elapsed + EPSILON);

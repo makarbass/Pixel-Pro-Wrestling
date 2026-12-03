@@ -15,6 +15,7 @@ function readSoundPreference() {
 export function createGameAudio() {
   const AudioContext = window.AudioContext ?? window.webkitAudioContext;
   const buffers = new Map();
+  const loading = new Set();
   let enabled = readSoundPreference();
   let context;
   let hasRun = false;
@@ -71,6 +72,7 @@ export function createGameAudio() {
 
   function setEnabled(value) {
     enabled = value;
+    if (enabled && context) loadMissingTracks();
     try {
       window.localStorage.setItem(SOUND_PREFERENCE, value ? 'on' : 'off');
     } catch {
@@ -80,6 +82,7 @@ export function createGameAudio() {
   }
 
   async function loadTrack(name, url) {
+    loading.add(name);
     try {
       const response = await fetch(url);
       if (!response.ok) return;
@@ -87,6 +90,14 @@ export function createGameAudio() {
       updatePlayback();
     } catch {
       // A missing or unreadable clip must not block the game.
+    } finally {
+      loading.delete(name);
+    }
+  }
+
+  function loadMissingTracks() {
+    for (const [name, url] of Object.entries(TRACKS)) {
+      if (!buffers.has(name) && !loading.has(name)) loadTrack(name, url);
     }
   }
 
@@ -110,7 +121,7 @@ export function createGameAudio() {
       return;
     }
     context.addEventListener('statechange', updatePlayback);
-    for (const [name, url] of Object.entries(TRACKS)) loadTrack(name, url);
+    loadMissingTracks();
     updatePlayback();
   }
 

@@ -58,7 +58,7 @@ function tile(action, id, title, source, detail) {
   return button;
 }
 
-export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenChange) {
+export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenChange, fighterIds = Object.keys(ROSTER)) {
   const screens = Object.fromEntries([...root.querySelectorAll('[data-screen]')]
     .map((section) => [section.dataset.screen, section]));
   const get = (id) => root.querySelector(`#${id}`);
@@ -66,21 +66,25 @@ export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenCh
   const rosterTiles = get('roster-tiles');
   const arenaTiles = get('arena-tiles');
   const count = get('versus-count');
-  const backgroundArena = arenas.night;
+  const backgroundArena = arenas.night ?? Object.values(arenas)[0];
   const backdrop = get('menu-backdrop');
   const backdropContext = backdrop.getContext('2d');
+  if (!backdropContext) throw new Error('Menu canvas is unavailable');
   [backdrop.width, backdrop.height] = backgroundArena.size;
 
+  const presets = [];
   for (const [id, { arena, player, opponent }] of Object.entries(PRESETS)) {
+    if (!arenas[arena] || !fighterIds.includes(player) || !fighterIds.includes(opponent)) continue;
     const pairing = `${ROSTER[player]} — ${ROSTER[opponent]}`;
-    presetTiles.append(tile('preset', id, arenas[arena].name, `assets/${arena}-preview.png`, pairing));
+    presets.push(tile('preset', id, arenas[arena].name, `assets/${arena}-preview.png`, pairing));
   }
-  for (const [id, name] of Object.entries(ROSTER)) {
-    rosterTiles.append(tile('fighter', id, name));
-  }
-  for (const [id, { name }] of Object.entries(arenas)) {
-    arenaTiles.append(tile('arena', id, name, `assets/${id}-preview.png`));
-  }
+  const fighters = fighterIds.map(id => tile('fighter', id, ROSTER[id]));
+  const venues = Object.entries(arenas).map(([id, { name }]) => tile('arena', id, name, `assets/${id}-preview.png`));
+  presetTiles.replaceChildren(...presets);
+  rosterTiles.replaceChildren(...fighters);
+  arenaTiles.replaceChildren(...venues);
+  screens.home.querySelector('[data-action="presets"]').disabled = !presets.length;
+  get('asset-notice').hidden = presets.length === Object.keys(PRESETS).length;
 
   let current;
   let highlighted;
@@ -169,7 +173,7 @@ export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenCh
   }
 
   function openHome() {
-    show('home', '[data-action="presets"]');
+    show('home', presets.length ? '[data-action="presets"]' : '[data-action="custom"]');
   }
 
   function showPresets() {
@@ -242,10 +246,10 @@ export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenCh
     show('versus', '#versus-arena');
   }
 
-  root.addEventListener('focusin', (event) => {
+  function onFocus(event) {
     const button = event.target;
     if (screens[current]?.contains(button) && button.matches(MENU_CHOICE) && !button.disabled) highlight(button);
-  });
+  }
 
   function back() {
     switch (current) {
@@ -272,7 +276,7 @@ export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenCh
     return true;
   }
 
-  root.addEventListener('click', (event) => {
+  function onClick(event) {
     const button = event.target.closest('button[data-action]');
     if (!button || !current || !screens[current].contains(button) || button.disabled) return;
     const { id, action } = button.dataset;
@@ -310,7 +314,7 @@ export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenCh
         back();
         break;
     }
-  });
+  }
 
   function handleKeydown(event) {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
@@ -372,8 +376,16 @@ export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenCh
     return true;
   }
 
+  root.addEventListener('focusin', onFocus);
+  root.addEventListener('click', onClick);
   return {
     openHome, handleKeydown, updatePresentation, back,
+    dispose() {
+      stopCountdown();
+      window.clearInterval(crowdTimer);
+      root.removeEventListener('focusin', onFocus);
+      root.removeEventListener('click', onClick);
+    },
     move(key) { if (highlighted) moveChoice(highlighted, key); },
     confirm() { highlighted?.click(); }
   };

@@ -575,9 +575,11 @@ async function boot() {
       updateGamepad(screen);
       if (screen === 'versus') audio.setTrack('versus', versusOffset);
       else audio.setTrack('crowd');
-    });
+    }, Object.keys(art.avatars));
     showMenu();
   } catch (error) {
+    menu?.dispose();
+    menu = undefined;
     console.error(error);
     setMode('error');
     showOverlay('Could not load the arena', 'Try loading it again.', 'Retry', false);

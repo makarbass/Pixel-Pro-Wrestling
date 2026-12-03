@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRooms } from '../rooms.mjs';
 import { ROSTER, PRESETS } from '../../game/roster.mjs';
 
-const assets = { version: 1, fighters: Object.keys(ROSTER), arenas: Object.keys(PRESETS) };
+const assets = { version: 2, fighters: Object.keys(ROSTER), arenas: Object.keys(PRESETS) };
 function peer() {
   const events = {};
   return { events, send(msg) { events[msg.type] = structuredClone(msg); } };
@@ -12,11 +12,21 @@ function lobby() {
   let now = 0;
   const rooms = createRooms(() => now);
   const a = peer(), b = peer();
-  const send = (peer, type, fields) => rooms.receive(peer, { type, round: peer.events.room?.round, ...fields });
+  const send = (peer, type, fields) => rooms.receive(peer, { type, round: peer.events.room?.round, phase: peer.events.room?.phase, setup: peer.events.room?.setup, ...fields });
   send(a, 'create', assets);
   const id = a.events.seat.id;
   send(b, 'join', { ...assets, id });
-  return { rooms, send, a, b, id, advance(n) { for (let i=0; i<n; i++) rooms.tick(); },
+  function advance(n) { for (let i=0; i<n; i++) rooms.tick(); }
+  function start() {
+    advance(120);
+    send(a, 'select', { fighter: 'booker' });
+    send(b, 'select', { fighter: 'taker' });
+    send(a, 'select', { arena: 'night' });
+    send(a, 'ready', { ready: true });
+    send(b, 'ready', { ready: true });
+    advance(420);
+  }
+  return { rooms, send, a, b, id, advance, start,
     wait(ms) { now += ms; rooms.tick(); } };
 }
 
@@ -25,11 +35,24 @@ test('two seats, common assets, independent controls, matching results and new r
   const outsider = peer();
   send(outsider, 'join', { ...assets,id });
   assert.equal(outsider.events.closed.message, 'Room is full.');
+  assert.equal(a.events.room.phase, 'joined');
+  advance(120);
   send(b, 'select', { fighter: 'bret', arena: 'night' });
+  send(a, 'select', { fighter: 'bret' });
+  assert.equal(a.events.room.players[0].fighter, null);
+  send(a, 'select', { fighter: 'booker' });
+  assert.equal(a.events.room.phase, 'arena');
+  send(b, 'select', { arena: 'night' });
   assert.equal(a.events.room.players[1].fighter, 'bret');
-  assert.equal(a.events.room.arena, assets.arenas[0]);
+  assert.equal(a.events.room.arena, null);
   send(a, 'select', { arena:'night' });
-  send(a, 'ready'); send(b,'ready');
+  send(a, 'ready', {ready:true});
+  assert.equal(b.events.room.players[0].ready,true);
+  send(a, 'ready', {ready:false});
+  assert.equal(b.events.room.players[0].ready,false);
+  send(a, 'ready', {ready:true}); send(b, 'ready', {ready:true});
+  assert.equal(a.events.room.phase,'versus');
+  advance(420);
   assert.equal(a.events.room.round, 1);
   send(b, 'input', { seq: 1, x:-1 });
   send(b, 'input', { seq: 1, x:1 });
@@ -40,21 +63,22 @@ test('two seats, common assets, independent controls, matching results and new r
   advance(7200);
   assert.deepEqual(a.events.room.result, { reason:'time', winner:null });
   assert.deepEqual(a.events.room, b.events.room);
-  send(a,'ready'); send(b,'ready');
+  send(a,'ready',{ready:true}); send(b,'ready',{ready:true}); advance(420);
   assert.equal(a.events.room.round, 2);
   assert.equal(a.events.snapshot.match.clock, 120);
   send(b,'input',{ seq:3, x:1, round:1 });
   advance(3);
   assert.equal(a.events.snapshot.match.fighters[1].x, 143);
   advance(7200);
-  send(b,'select', {fighter:'booker'});
-  assert.equal(a.events.room.phase,'lobby');
+  send(b,'edit', {target:'fighters'});
+  assert.equal(a.events.room.phase,'fighters');
+  assert.ok(a.events.room.players.every(p => p.fighter === null));
   assert.equal(a.events.room.id,id);
 });
 
 test('disconnect freezes, requires a seat secret, and drops held keys on resume', () => {
-  const { a,b,id,send,rooms,advance,wait } = lobby();
-  send(a,'ready'); send(b,'ready'); send(a,'input',{ seq:1,x:1 }); advance(3);
+  const { a,b,id,send,rooms,advance,wait,start } = lobby();
+  start(); send(a,'input',{ seq:1,x:1 }); advance(3);
   const before = b.events.snapshot.match;
   rooms.disconnect(a); wait(20000); advance(180);
   assert.equal(b.events.room.players[0].online,false);
@@ -88,8 +112,8 @@ test('guest timeout frees only guest seat, host leave immediately invalidates in
 });
 
 test('distinct escape taps in one tick count once each and repeated packets are ignored', () => {
-  const { a, b, send, advance } = lobby();
-  send(a, 'ready'); send(b, 'ready');
+  const { a, b, send, advance, start } = lobby();
+  start();
   send(a, 'input', { seq: 1, x: 1 });
   send(b, 'input', { seq: 1, x: -1 });
   advance(60);
@@ -103,4 +127,40 @@ test('distinct escape taps in one tick count once each and repeated packets are 
   send(b, 'input', { seq: 5, pin: 999, health: 0 });
   advance(3);
   assert.equal(a.events.snapshot.match.hold.escape, 2);
+});
+
+test('VS freezes while a seat is reserved and never starts a match early', () => {
+  const { a,b,id,send,rooms,advance } = lobby();
+  advance(120);
+  send(a,'select',{fighter:'booker'});
+  send(b,'select',{fighter:'taker'});
+  send(a,'select',{arena:'night'});
+  send(b,'ready',{ready:true});
+  const oldSetup = a.events.room.setup;
+  send(a,'edit',{target:'arena'});
+  assert.equal(b.events.room.players[1].ready,false);
+  send(a,'select',{arena:'night'});
+  send(b,'ready',{ready:true,setup:oldSetup});
+  assert.equal(b.events.room.players[1].ready,false);
+  send(a,'ready',{ready:true}); send(b,'ready',{ready:true});
+  advance(180);
+  rooms.disconnect(b);
+  assert.equal(a.events.room.remaining,4);
+  advance(500);
+  assert.equal(a.events.snapshot,undefined);
+  const guest = peer();
+  send(guest,'resume',{...assets,id,token:b.events.seat.token});
+  assert.equal(guest.events.room.remaining,4);
+  advance(239);
+  assert.equal(guest.events.snapshot,undefined);
+  advance(1);
+  assert.equal(guest.events.snapshot.match.clock,120);
+  assert.equal(a.events.room.phase,'fight');
+});
+
+test('outdated client receives an update prompt before reserving a seat', () => {
+  const client = peer();
+  createRooms().receive(client,{...assets,type:'create',version:1});
+  assert.match(client.events.closed.message,/reload/i);
+  assert.equal(client.events.seat,undefined);
 });

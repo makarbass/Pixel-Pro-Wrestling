@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { createMatch, stepMatch, STEP } from '../game/match.mjs';
+import { ROOM_PROTOCOL, VERSUS_SECONDS } from '../game/room-rules.mjs';
 import { PRESETS, ROSTER } from '../game/roster.mjs';
 
 const token = () => randomBytes(18).toString('base64url');
@@ -9,7 +10,7 @@ const GRACE = 30_000;
 const axis = value => Number.isFinite(value) ? Math.min(1, Math.max(-1, value)) : 0;
 
 function member(peer, supported) {
-  return { peer, token: token(), supported, fighter: supported.fighters[0], ready: false,
+  return { peer, token: token(), supported, fighter: null, ready: false,
     deadline: 0, seq: 0, held: {}, pending: {}, paused: false };
 }
 
@@ -40,8 +41,8 @@ export function createRooms(now = Date.now) {
   const seats = new Map();
 
   function state(room) {
-    return { type: 'room', id: room.id, round: room.round, phase: room.phase, arena: room.arena,
-      available: room.available, result: room.match?.end ?? null,
+    return { type: 'room', id: room.id, round: room.round, setup: room.setup, phase: room.phase, arena: room.arena,
+      remaining: room.stageTicks * STEP, available: room.available, result: room.match?.end ?? null,
       players: room.players.map(p => p && ({ fighter: p.fighter, ready: p.ready, online: !!p.peer, paused: p.paused })) };
   }
 
@@ -81,9 +82,12 @@ export function createRooms(now = Date.now) {
     const guest = room.players[1];
     if (guest?.peer) seats.delete(guest.peer);
     room.players[1] = null;
-    room.phase = 'lobby';
+    room.phase = 'waiting';
+    room.stageTicks = 0;
+    room.arena = null;
     room.match = null;
     const host = room.players[0];
+    host.fighter = null;
     host.ready = host.paused = false;
     room.available = host.supported;
     clearInput(host);
@@ -92,13 +96,13 @@ export function createRooms(now = Date.now) {
 
   function enter(peer, msg) {
     const reject = message => peer.send({ type: 'closed', message });
-    if (msg.version !== 1) return reject('Please reload the game to connect.');
+    if (msg.version !== ROOM_PROTOCOL) return reject('Please reload the game to connect.');
     const supported = supportedBy(msg);
     if (!supported) return reject('Game assets unavailable. Reload the game.');
     if (msg.type === 'create') {
       if (rooms.size >= 128) return reject('All rooms are busy. Try again later.');
-      const room = { id: token(), round: 0, players: [member(peer, supported), null], phase: 'lobby',
-        arena: supported.arenas[0], available: supported, match: null, ticks: 0 };
+      const room = { id: token(), round: 0, setup: 0, players: [member(peer, supported), null], phase: 'waiting', stageTicks: 0,
+        arena: null, available: supported, match: null, ticks: 0 };
       rooms.set(room.id, room);
       return attach(room, 0, peer);
     }
@@ -128,10 +132,10 @@ export function createRooms(now = Date.now) {
     const commonArenas = host.supported.arenas.filter(id => supported.arenas.includes(id));
     if (fighters.length < 2 || !commonArenas.length) return reject('No compatible matchup. Reload the game assets.');
     room.available = { fighters, arenas: commonArenas };
-    if (!fighters.includes(host.fighter)) host.fighter = fighters[0];
-    if (!commonArenas.includes(room.arena)) room.arena = commonArenas[0];
+    room.setup++;
+    room.phase = 'joined';
+    room.stageTicks = Math.round(2 / STEP);
     room.players[1] = member(peer, supported);
-    room.players[1].fighter = fighters.find(id => id !== host.fighter);
     attach(room, 1, peer);
   }
 
@@ -161,23 +165,38 @@ export function createRooms(now = Date.now) {
     if (msg.type === 'pause' && room.phase === 'fight') {
       p.paused = msg.paused === true;
       room.players.forEach(clearInput);
-    } else if (msg.type === 'select' && room.phase !== 'fight') {
-      if (msg.fighter && room.available.fighters.includes(msg.fighter) && msg.fighter !== rival?.fighter) p.fighter = msg.fighter;
-      if (index === 0 && room.available.arenas.includes(msg.arena)) room.arena = msg.arena;
-      room.phase = 'lobby';
+    } else if (!rival?.peer || msg.phase !== room.phase || msg.setup !== room.setup) {
+      return;
+    } else if (msg.type === 'select' && room.phase === 'fighters') {
+      if (!room.available.fighters.includes(msg.fighter) || msg.fighter === rival.fighter) return;
+      p.fighter = msg.fighter;
+      if (rival.fighter) room.phase = 'arena';
+    } else if (msg.type === 'select' && room.phase === 'arena') {
+      if (index !== 0 || !room.available.arenas.includes(msg.arena)) return;
+      room.arena = msg.arena;
+      room.phase = 'ready';
+    } else if (msg.type === 'edit' && ['arena', 'ready', 'result'].includes(room.phase)) {
+      if (msg.target === 'arena' && room.phase === 'ready' && index === 0) {
+        room.phase = 'arena';
+      } else if (msg.target === 'fighters') {
+        if (room.phase === 'result') rival.fighter = null;
+        p.fighter = null;
+        room.phase = 'fighters';
+      } else return;
+      room.arena = null;
       room.match = null;
-      for (const player of room.players) if (player) player.ready = false;
-    } else if (msg.type === 'ready' && room.phase !== 'fight' && rival?.peer) {
-      p.ready = !p.ready;
+      room.setup++;
+      p.ready = rival.ready = false;
+    } else if (msg.type === 'ready' && ['ready', 'result'].includes(room.phase)) {
+      if (typeof msg.ready !== 'boolean') return;
+      p.ready = msg.ready;
       if (rival.ready && p.ready) {
         room.round++;
         room.ticks = 0;
-        room.phase = 'fight';
-        room.match = createMatch(room.players[0].fighter, room.players[1].fighter, { twoPlayer: true });
-        for (const player of room.players) {
-          player.paused = player.ready = false;
-          clearInput(player);
-        }
+        room.phase = 'versus';
+        room.match = null;
+        room.stageTicks = Math.round(VERSUS_SECONDS / STEP);
+        p.ready = rival.ready = false;
       }
     } else return;
     publish(room);
@@ -201,6 +220,22 @@ export function createRooms(now = Date.now) {
     for (const room of rooms.values()) {
       const expired = room.players.findIndex(p => p && !p.peer && now() >= p.deadline);
       if (expired >= 0) { remove(room, expired); continue; }
+      if (room.phase === 'joined' || room.phase === 'versus') {
+        if (!room.players.every(p => p?.peer)) continue;
+        room.stageTicks--;
+        if (room.stageTicks === 0) {
+          if (room.phase === 'joined') room.phase = 'fighters';
+          else {
+            const [a, b] = room.players;
+            room.match = createMatch(a.fighter, b.fighter, { twoPlayer: true });
+            room.phase = 'fight';
+            room.players.forEach(clearInput);
+          }
+          publish(room);
+          snapshot(room);
+        } else if (room.phase === 'versus' && room.stageTicks % 60 === 0) publish(room);
+        continue;
+      }
       if (!active(room)) continue;
       const [a,b] = room.players.map(consume);
       stepMatch(room.match, a, STEP, b);

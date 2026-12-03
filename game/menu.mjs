@@ -1,9 +1,10 @@
+import { VERSUS_SECONDS } from './room-rules.mjs';
 import { PRESETS, ROSTER } from './roster.mjs';
 import { drawArenaBackdrop } from './render.mjs';
 import { clamp } from './arena.mjs';
 
 const VERSUS_ENTRANCE = 3000;
-const VERSUS_DURATION = VERSUS_ENTRANCE * 2 + 1000;
+const VERSUS_DURATION = VERSUS_SECONDS * 1000;
 const MENU_CHOICE = '[data-menu-columns] > button';
 const arrowDirections = {
   ArrowLeft: [-1, 0], ArrowRight: [1, 0],
@@ -67,6 +68,7 @@ export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenCh
   const arenaTiles = get('arena-tiles');
   const count = get('versus-count');
   const backgroundArena = arenas.night ?? Object.values(arenas)[0];
+  const presence = get('room-presence');
   const backdrop = get('menu-backdrop');
   const backdropContext = backdrop.getContext('2d');
   if (!backdropContext) throw new Error('Menu canvas is unavailable');
@@ -86,6 +88,7 @@ export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenCh
   screens.home.querySelector('[data-action="presets"]').disabled = !presets.length;
   get('asset-notice').hidden = presets.length === Object.keys(PRESETS).length;
 
+  let networkScreen = false;
   let current;
   let highlighted;
   let role;
@@ -129,7 +132,8 @@ export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenCh
     if (!scrollMenu) return;
     const bounds = root.getBoundingClientRect();
     const choice = button.getBoundingClientRect();
-    if (choice.top < bounds.top) root.scrollTop += choice.top - bounds.top - 4;
+    const visibleTop = presence.hidden ? bounds.top : presence.getBoundingClientRect().bottom;
+    if (choice.top < visibleTop) root.scrollTop += choice.top - visibleTop - 4;
     else if (choice.bottom > bounds.bottom) root.scrollTop += choice.bottom - bounds.bottom + 4;
   }
 
@@ -154,14 +158,14 @@ export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenCh
     if (count.textContent !== label) count.textContent = label;
   }
 
-  function show(screen, focusSelector) {
+  function show(screen, focusSelector, introTime = 0) {
     stopCountdown();
     if (current) screens[current].hidden = true;
     current = screen;
     const section = screens[screen];
     if (screen === 'versus') {
-      elapsed = 0;
-      paintVersus(0);
+      elapsed = introTime;
+      paintVersus(elapsed);
     }
     section.hidden = false;
     const target = section.querySelector(focusSelector);
@@ -173,6 +177,7 @@ export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenCh
   }
 
   function openHome() {
+    networkScreen = false;
     show('home', presets.length ? '[data-action="presets"]' : '[data-action="custom"]');
   }
 
@@ -180,7 +185,7 @@ export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenCh
     show('presets', presetId ? `[data-id="${presetId}"]` : '[data-action="preset"]');
   }
 
-  function showRoster(nextRole) {
+  function showRoster(nextRole, available = fighterIds) {
     role = nextRole;
     rosterTiles.dataset.role = role;
     get('roster-heading').textContent = role === 'player' ? 'Choose your wrestler' : 'Choose your opponent';
@@ -188,18 +193,23 @@ export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenCh
     get('picked-opponent').textContent = ROSTER[draft.opponent] || '—';
     for (const button of rosterTiles.children) {
       const id = button.dataset.id;
-      button.disabled = role === 'opponent' && id === draft.player;
+      button.hidden = !available.includes(id);
+      button.disabled = button.hidden || (role === 'opponent' && id === draft.player);
+      button.setAttribute('aria-disabled', String(button.disabled || (networkScreen && id === draft.opponent)));
       button.dataset.picked = id === draft.player ? 'player' : id === draft.opponent ? 'opponent' : '';
       button.setAttribute('aria-pressed', String(id === draft[role]));
     }
-    show('roster', draft[role] ? `[data-id="${draft[role]}"]` : '[data-action="fighter"]:enabled');
+    if (networkScreen && current === 'roster') return;
+    show('roster', draft[role] ? `[data-id="${draft[role]}"]` : '[data-action="fighter"][aria-disabled="false"]');
   }
 
-  function showArenas() {
+  function showArenas(available = Object.keys(arenas)) {
     for (const button of arenaTiles.children) {
+      button.disabled = button.hidden = !available.includes(button.dataset.id);
       button.setAttribute('aria-pressed', String(button.dataset.id === draft.arena));
     }
-    show('arenas', draft.arena ? `[data-id="${draft.arena}"]` : '[data-action="arena"]');
+    if (networkScreen && current === 'arenas') return;
+    show('arenas', draft.arena ? `[data-id="${draft.arena}"]` : '[data-action="arena"]:not([disabled])');
   }
 
   function start() {
@@ -222,7 +232,8 @@ export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenCh
     if (current !== 'versus' || document.hidden) return;
     const time = versusTime(now);
     if (time >= VERSUS_DURATION) {
-      start();
+      if (networkScreen) paintVersus(VERSUS_DURATION);
+      else start();
       return;
     }
     paintVersus(time);
@@ -235,7 +246,7 @@ export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenCh
     else queueCountdown();
   }
 
-  function showVersus(selection) {
+  function showVersus(selection, introTime = 0) {
     matchup = { ...selection };
     get('versus-arena').textContent = arenas[matchup.arena].name;
     for (const side of ['player', 'opponent']) {
@@ -243,7 +254,7 @@ export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenCh
       get(`versus-${side}-art`).replaceChildren(wrestlerSprite(id, 'versus'));
       get(`versus-${side}-name`).textContent = ROSTER[id];
     }
-    show('versus', '#versus-arena');
+    show('versus', '#versus-arena', introTime);
   }
 
   function onFocus(event) {
@@ -252,6 +263,7 @@ export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenCh
   }
 
   function back() {
+    if (networkScreen) { online.back(); return true; }
     switch (current) {
       case 'online':
         online.back?.();
@@ -282,7 +294,12 @@ export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenCh
   function onClick(event) {
     const button = event.target.closest('button[data-action]');
     if (!button || !current || !screens[current].contains(button) || button.disabled) return;
+    if (button.getAttribute('aria-disabled') === 'true') return;
     const { id, action } = button.dataset;
+    if (networkScreen && (action === 'fighter' || action === 'arena')) {
+      online.select(action, id);
+      return;
+    }
     switch (action) {
       case 'online':
         online.open?.();
@@ -361,7 +378,7 @@ export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenCh
     const [dx, dy] = direction;
     if (dx && columns === 1) return false;
 
-    const buttons = Array.from(grid.children);
+    const buttons = Array.from(grid.children).filter(button => !button.hidden);
     const from = buttons.indexOf(entry);
     if (keyboard && key === 'ArrowUp' && from < columns) {
       const backButton = screens[current].querySelector('[data-action="back"]');
@@ -374,7 +391,7 @@ export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenCh
     const step = dx + dy * columns;
     for (let next = from + step; next >= 0 && next < buttons.length; next += step) {
       if (dx && Math.floor(next / columns) !== Math.floor(from / columns)) break;
-      if (!buttons[next].disabled) {
+      if (!buttons[next].disabled && buttons[next].getAttribute('aria-disabled') !== 'true') {
         focusChoice(buttons[next], keyboard);
         break;
       }
@@ -386,7 +403,30 @@ export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenCh
   root.addEventListener('click', onClick);
   return {
     openHome, handleKeydown, updatePresentation, back,
+    roomRoster(selection, available) {
+      networkScreen = true;
+      draft = selection;
+      showRoster('player', available);
+    },
+    roomArenas(selection, available) {
+      networkScreen = true;
+      draft = selection;
+      showArenas(available);
+    },
+    roomVersus(selection, remaining) {
+      networkScreen = true;
+      const time = VERSUS_DURATION - remaining * 1000;
+      if (current !== 'versus') {
+        showVersus(selection, time);
+        return;
+      }
+      elapsed = time;
+      visibleSince = document.hidden ? null : window.performance.now();
+      paintVersus(elapsed);
+      queueCountdown();
+    },
     openOnline() {
+      networkScreen = false;
       if (current !== 'online') show('online', '#room-heading');
     },
     focusOnline(button) {

@@ -289,6 +289,7 @@ function updateCall(refereeMessage) {
     const escaping = pin?.attacker === 1 || hold?.index === 1;
     let yLabel = player.health > 0 ? 'Block' : '';
     if (context === 'pin') yLabel = escaping ? 'Escape' : knockdown ? 'Get up' : 'Pin';
+    if (pin && match.fighters[1 - pin.attacker].health === 0) yLabel = '';
     gamepad.setLabel('Y', yLabel);
     const clinch = hold || refereeAction;
     gamepad.setLabel('B', clinch?.index === 0 && clinch.phase === 'clinch' ? 'Throw' : 'Grapple');
@@ -429,12 +430,13 @@ function onlineFrame(now) {
 
 function showRoomPanel() {
   onlineFight = false;
-  stopClock();
-  setMode('menu');
+  if (mode !== 'menu') {
+    stopClock();
+    setMode('menu');
+  }
   overlay.hidden = true;
   call.hidden = true;
   menu.openOnline();
-  updateGamepad('online');
 }
 
 function prepareOnlineFight(chosen) {
@@ -497,7 +499,10 @@ function tick(now) {
       describe('The referee is back on his feet.');
     } else if (match.pin !== previousPin) {
       if (!match.pin) describe(match.pinBreak === 'rope' ? 'Rope break. The pin ended.' : 'The pin was broken.');
-      else if (match.pin.attacker === 0) describe(combatHints ? `Pin. Tap ${keys.pin} to keep the pin.` : 'Pin.');
+      else if (match.fighters[1 - match.pin.attacker].health === 0) {
+        const progress = getFighterProgress(match, keys);
+        describe(['Pin.', progress?.instruction, combatHints && progress?.detail].filter(Boolean).join(' '));
+      } else if (match.pin.attacker === 0) describe(combatHints ? `Pin. Tap ${keys.pin} to keep the pin.` : 'Pin.');
       else if (combatHints) {
         const rope = canReachRopes(match.fighters[0]) ? ` Press ${keys.ropeBreak} to grab the rope.` : '';
         describe(`Your opponent is pinning you. Tap ${keys.pin} to kick out.${rope}`);
@@ -639,8 +644,8 @@ async function boot() {
       updateGamepad(screen);
       if (screen === 'versus') audio.setTrack('versus', versusOffset);
       else audio.setTrack('crowd');
-    }, Object.keys(art.avatars), { open: () => rooms.open(), back: () => rooms.back() });
-    rooms = createRoomMenu({ art, showPanel: showRoomPanel, home: showMenu,
+    }, Object.keys(art.avatars), { open: () => rooms.open(), back: () => rooms.back(), select: (action, id) => rooms.select(action, id) });
+    rooms = createRoomMenu({ art, menu, showPanel: showRoomPanel, home: showMenu,
       focus: button => menu.focusOnline(button), fight: prepareOnlineFight, snapshot: receiveSnapshot });
     showMenu();
     rooms.invitation();

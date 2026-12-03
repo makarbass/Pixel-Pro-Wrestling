@@ -1,6 +1,6 @@
 import { clamp } from './arena.mjs';
 import { canReachRopes } from './match.mjs';
-import { canRefereeCount } from './referee.mjs';
+import { canRefereeCount, refereeHasLeft } from './referee.mjs';
 
 const GAP = 4;
 
@@ -9,6 +9,13 @@ export function getFighterProgress(match, keys) {
   const { pin, fighters, referee, elapsed } = match;
   if (pin) {
     const ropeHint = pin.attacker === 1 && canReachRopes(fighters[0]) ? `${keys.ropeBreak} · Grab rope` : '';
+    if (fighters[1 - pin.attacker].health === 0) {
+      const counting = canRefereeCount(referee);
+      const instruction = counting ? `Count ${pin.count}/3` :
+        refereeHasLeft(referee) ? 'No count' : 'Waiting for referee';
+      return { kind: 'count', fighter: 1 - pin.attacker, label: 'Referee count', role: 'meter',
+        value: pin.count, max: 3, fill: pin.count / 3, instruction, detail: ropeHint };
+    }
     return {
       kind: 'pin', fighter: 1 - pin.attacker, label: 'Pin pressure', role: 'meter',
       value: Math.ceil(pin.pressure * 100), max: 100, fill: pin.pressure,
@@ -141,7 +148,7 @@ export function createFighterProgress(root, canvas, scoreboard) {
         fill = progress.fill;
         meter.style.setProperty('--progress-fill', `${fill * 100}%`);
       }
-      updateText(instruction, hintsEnabled ? progress.instruction : '');
+      updateText(instruction, hintsEnabled || progress.kind === 'count' ? progress.instruction : '');
       updateText(detail, hintsEnabled ? progress.detail : '');
       size ??= root.getBoundingClientRect();
       const { x, y } = progressPosition(ring, anchor.fighter, size, scoreboardBottom, anchor.count);

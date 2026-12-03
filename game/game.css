@@ -1018,3 +1018,27 @@ kbd {
 [data-screen="online"] .menu-options { gap: 6px; }
 [data-screen="online"] .menu-option { min-height: 44px; }
 #room-link { width: min(100%, 32ch); font: inherit; }
+
+.match-menu:has(> .room-presence:not([hidden])) { grid-template-rows: auto 1fr; }
+.room-presence {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: .75rem;
+  padding: .3rem .8rem;
+  background: #151328;
+  color: #eee0f4;
+  font-size: .88rem;
+}
+.room-presence strong { color: var(--menu-green); font-variant-numeric: tabular-nums; }
+[data-screen="online"][data-phase="joined"] .menu-header {
+  align-self: end;
+  justify-content: center;
+  padding: 1.1rem;
+  border: 2px solid var(--menu-green);
+  background: #174638;
+}
+.roster-tile[aria-disabled="true"] { cursor: default; }

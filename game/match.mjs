@@ -1365,12 +1365,12 @@ function updatePin(match, commands, dt, refereeDt) {
   pin.elapsed += dt;
   ageFighter(attacker, dt);
   ageFighter(defender, dt);
-  const taps = [Number(commands[0].pin || 0), match.twoPlayer ? Number(commands[1].pin || 0) : pulse(pin, pin.botTapInterval)];
-  const applyPressure = taps[pin.attacker];
-  const resist = taps[1 - pin.attacker];
+  if (defender.health > 0) {
+    const taps = [Number(commands[0].pin || 0), match.twoPlayer ? Number(commands[1].pin || 0) : pulse(pin, pin.botTapInterval)];
+    pin.pressure = clamp(pin.pressure - dt / PIN_RELEASE_TIME +
+      taps[pin.attacker] * pin.pressurePerTap - taps[1 - pin.attacker] / pin.needed, 0, 1);
+  }
   const defending = commands[1 - pin.attacker];
-  pin.pressure = clamp(pin.pressure - dt / PIN_RELEASE_TIME +
-    applyPressure * pin.pressurePerTap - resist / pin.needed, 0, 1);
   moveReferee(match, defender, refereeDt);
 
   const ropeBreak = canReachRopes(defender) &&

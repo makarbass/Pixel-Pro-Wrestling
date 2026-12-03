@@ -1,3 +1,4 @@
+import { ROOM_PROTOCOL } from './room-rules.mjs';
 import { onlineEndpoint } from './online-config.mjs';
 
 export const roomFromLink = () => new URLSearchParams(window.location.hash.slice(1)).get('room');
@@ -61,7 +62,7 @@ export function connectRoom({ id, seat: initialSeat, assets, onStatus, onSeat, o
     try { socket = new WebSocket(onlineEndpoint || url.href); }
     catch { closed('Could not connect to the game server.'); return; }
     watchdog = setTimeout(() => socket.close(), Math.min(20_000, deadline - Date.now()));
-    socket.onopen = () => send({ type: seat ? 'resume' : id ? 'join' : 'create', version: 1,
+    socket.onopen = () => send({ type: seat ? 'resume' : id ? 'join' : 'create', version: ROOM_PROTOCOL,
       id: seat?.id || id, token: seat?.token, ...assets });
     socket.onmessage = ({ data }) => {
       const msg = JSON.parse(data);

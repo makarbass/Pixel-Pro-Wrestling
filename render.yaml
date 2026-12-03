@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: pixel-pro-wrestling
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm ci --prefix server --omit=dev
+    startCommand: node server/index.mjs
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "24"

@@ -1,0 +1,8 @@
+{
+  "name": "pixel-pro-wrestling-server",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20.18" },
+  "scripts": { "start": "node index.mjs", "test": "node --test test/*.test.mjs" },
+  "dependencies": { "ws": "8.21.3" }
+}

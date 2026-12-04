@@ -16,8 +16,8 @@ export const getUpPresses = (health) => Math.round(4 + 6 * (1 - health / 100));
 const EPSILON = 1e-8;
 const GRAVITY = 340;
 const PERCH_DELAY = 1.25;
-const RUSH_WINDOW = 0.45;
-const RUSH_BOOST = 0.30;
+const ROPE_LOAD_TIME = 0.25;
+const RUN_SPEED = { x: 162, z: 84 };
 const TAUNT_DURATION = 0.75;
 const TAUNT_COOLDOWN = 3.5;
 const SIGNATURE_COOLDOWN = 5;
@@ -44,6 +44,7 @@ const GET_UP_TIME = 4;
 const RISE_TIME = 0.36;
 const WEAK_STRIKE_COOLDOWN = 1.2;
 const GROUND_JUMP_TIME = 0.55;
+const DIVE_CONTACT_TIME = 0.10;
 const CORNER_CLIMB_TIME = 0.48;
 const BOT_DIVE_DELAY = 0.18;
 const BOT_FOLLOW_UP_DELAY = 0.8;
@@ -55,7 +56,8 @@ const WALK = { x: 68, z: 43 };
 const STRIKE = { duration: 0.38, impact: 0.14, reach: 23, depth: 9, damage: 10 };
 const ATTACKS = {
   strike: STRIKE,
-  rush: STRIKE,
+  bodyPress: { duration: 0.72, impact: 0.07, activeUntil: 0.25, reach: 21, depth: 8, damage: 15 },
+  clothesline: { duration: 0.34, impact: 0.08, activeUntil: 0.23, reach: 18, depth: 7, damage: 12 },
   throw: { duration: 0.57, impact: 0.22, reach: 17, depth: 8, damage: 20 },
   shove: { duration: 0.48, impact: 0.24, reach: 24, depth: 12 }
 };
@@ -139,7 +141,7 @@ function grounded(fighter) {
 }
 
 function canAct(fighter) {
-  return grounded(fighter) && !fighter.motion && !fighter.attack &&
+  return grounded(fighter) && !fighter.motion && !fighter.attack && !fighter.rush &&
     fighter.recover === 0 && fighter.pose !== 'taunt' && fighter.pose !== 'down' &&
     fighter.pose !== 'clinch' && fighter.pose !== 'held' &&
     fighter.pose !== 'grappling' && !fighter.pose.startsWith('caught');
@@ -271,6 +273,7 @@ function advanceMotion(match, fighter, command, dt) {
   const { from, to, kind, duration } = motion;
   if (kind === 'jump' && command.strike && !motion.strike) {
     motion.strike = true;
+    motion.lateStrike = motion.elapsed + dt >= duration / 2;
     setPose(fighter, 'dive');
   }
   const previousHeight = fighter.height;
@@ -298,11 +301,16 @@ function advanceMotion(match, fighter, command, dt) {
     setPose(fighter, 'perch');
   } else {
     fighter.corner = null;
-    if (kind === 'rebound' && fighter.rush?.queued) {
-      beginRushStrike(fighter);
+    if (kind === 'rebound' && fighter.rush) {
+      if (fighter.rush.queued) beginRunningMove(fighter);
+      else {
+        fighter.gait = 'run';
+        setPose(fighter, 'walk');
+      }
     } else if (kind === 'jump') {
       fighter.recover = motion.fromCorner || motion.strike ? 0.28 : 0.11;
-      setPose(fighter, 'land');
+      if (motion.lateStrike) fighter.age = 0; // Hold the dive contact pose into landing recovery.
+      else setPose(fighter, 'land');
     } else if (kind === 'fall') {
       fighter.health = Math.max(0, fighter.health - (motion.damage ?? impactDamage(10)));
       knockDown(match, fighter);
@@ -313,53 +321,86 @@ function advanceMotion(match, fighter, command, dt) {
   return jump;
 }
 
-function releaseRope(fighter, command, x, z) {
-  const direction = inward(fighter.lean);
-  const compression = Math.min(1, 0.34 + fighter.age * 4.5);
+function forwardOf(direction, x, z) {
+  return direction.x * x + direction.z * z;
+}
+
+function runningMove(command) {
+  if (command.throw) return 'clothesline';
+  if (command.strike) return 'bodyPress';
+  if (command.jump) return 'jump';
+  return null;
+}
+
+function releaseRope(fighter, command) {
+  const edge = fighter.lean;
+  const direction = inward(edge);
+  const compression = Math.min(1, 0.34 + fighter.age / ROPE_LOAD_TIME);
   const force = compression * speedFactor(fighter);
   const target = matPoint(fighter.x + direction.x * 16 * force, fighter.z + direction.z * 10 * force);
-  if (target.x !== fighter.x) fighter.facing = Math.sign(target.x - fighter.x);
-  beginMotion(fighter, 'rebound', target, 'mat', RING.height, 0.19);
-  fighter.rush = { ...direction, compression, remaining: RUSH_WINDOW, queued: false };
-  updateRushCommand(fighter, command, x, z);
+  const queued = fighter.rush?.queued || runningMove(command);
+  const flex = Math.min(1, fighter.age * 5.6);
+  const rebound = beginMotion(fighter, 'rebound', target, 'mat', RING.height, 0.12);
+  rebound.edge = edge;
+  rebound.flex = flex;
+  fighter.rush = { ...direction, compression, queued,
+    speed: (direction.x ? RUN_SPEED.x : RUN_SPEED.z) * (.66 + .34 * compression) * speedFactor(fighter),
+    axisInput: Math.sign(direction.x ? command.x || 0 : command.z || 0) };
 }
 
-function forwardOf(rush, x, z) {
-  return x * rush.x + z * rush.z;
+function beginRunningMove(fighter) {
+  const { x, z, speed, queued } = fighter.rush;
+  fighter.rush.queued = null;
+  if (queued === 'jump') {
+    const travel = speed * GROUND_JUMP_TIME;
+    const target = matPoint(fighter.x + x * travel, fighter.z + z * travel);
+    const jump = beginMotion(fighter, 'jump', target, 'mat', RING.height, GROUND_JUMP_TIME);
+    jump.running = true;
+    jump.strike = true;
+    setPose(fighter, 'dive');
+    return;
+  }
+  fighter.attack = { name: queued, x, z, speed, time: 0, spent: false };
+  if (queued === 'bodyPress') fighter.rush = null;
+  setPose(fighter, queued === 'bodyPress' ? 'dive' : 'strike');
 }
 
-function updateRushCommand(fighter, command, x, z) {
+function advanceRun(fighter, dt) {
   const rush = fighter.rush;
-  if (!rush) return;
-  if (command.block || command.throw || command.jump || command.interact || command.taunt || command.signature ||
-      command.pin || forwardOf(rush, x, z) < 0) {
-    fighter.rush = null;
-  } else if (command.strike) {
-    rush.queued = true;
+  const x = fighter.x + rush.x * rush.speed * dt;
+  const z = fighter.z + rush.z * rush.speed * dt;
+  const point = matPoint(x, z);
+  Object.assign(fighter, point);
+  const edge = edgePressed(x, z, point);
+  if (edge) {
+    fighter.lean = edge;
+    Object.assign(rush, inward(edge));
+    if (rush.x) fighter.facing = rush.x;
+    setPose(fighter, 'lean');
+  } else {
+    fighter.gait = 'run';
+    setPose(fighter, 'walk');
   }
 }
 
-function beginRushStrike(fighter) {
-  const { x, z, compression, remaining } = fighter.rush;
-  const speed = 1 + RUSH_BOOST * compression * remaining / RUSH_WINDOW;
-  fighter.rush = null;
-  if (x) fighter.facing = x;
-  fighter.attack = { name: 'rush', time: 0, spent: false, x, z, speed };
-  setPose(fighter, 'strike');
-}
-
-function advanceRushStrike(fighter, opponent, dt) {
+function advanceRunningAttack(fighter, opponent, dt) {
   const attack = fighter.attack;
-  const dx = opponent.x - fighter.x;
-  const dz = opponent.z - fighter.z;
-  const ahead = forwardOf(attack, dx, dz);
-  const sameLane = attack.x ? Math.abs(dz) < 5 : Math.abs(dx) <= 10;
-  const speed = (attack.x ? WALK.x : WALK.z) * attack.speed * speedFactor(fighter);
-  let distance = Math.min(dt, STRIKE.impact - attack.time) * speed;
-  if (grounded(opponent) && opponent.surface === fighter.surface && sameLane && ahead >= 0) {
-    distance = Math.min(distance, Math.max(0, ahead - (attack.x ? 10 : 6)));
+  const move = ATTACKS[attack.name];
+  const body = attack.name === 'bodyPress';
+  if (!attack.spent && (!body || attack.time < move.activeUntil)) {
+    let travel = attack.speed * dt;
+    const dx = opponent.x - fighter.x, dz = opponent.z - fighter.z;
+    const ahead = forwardOf(attack, dx, dz);
+    if (attack.time < move.activeUntil && grounded(opponent) && opponent.surface === fighter.surface &&
+        opponent.pose !== 'down' && ahead >= 0 && Math.abs(attack.x ? dz : dx) <= (attack.x ? move.depth : move.reach)) {
+      travel = Math.min(travel, Math.max(0, ahead - (attack.x ? 10 : 6)));
+    }
+    Object.assign(fighter, matPoint(fighter.x + attack.x * travel, fighter.z + attack.z * travel));
   }
-  Object.assign(fighter, matPoint(fighter.x + attack.x * distance, fighter.z + attack.z * distance));
+  if (body) {
+    const flight = clamp((attack.time + dt) / 0.31, 0, 1);
+    fighter.height = RING.height + 8 * Math.sin(Math.PI * flight);
+  }
 }
 
 function ageFighter(fighter, dt) {
@@ -417,7 +458,7 @@ function advanceSignature(fighter, opponent, move, dt) {
 function advanceAttack(fighter, opponent, command, dt) {
   const attack = fighter.attack;
   const move = attackTimeline(fighter);
-  if (attack.name === 'rush' && attack.time < STRIKE.impact) advanceRushStrike(fighter, opponent, dt);
+  if (move.activeUntil) advanceRunningAttack(fighter, opponent, dt);
   if (attack.name === 'signature') advanceSignature(fighter, opponent, move, dt);
   if (attack.name === 'throw' && command.throw) attack.grabQueued = true;
   if (fighter.combo && move.duration - attack.time <= COMBO_BUFFER + dt) {
@@ -442,7 +483,21 @@ function advanceWrestler(match, fighter, opponent, command, dt, preference) {
   const z = command.z || 0;
   ageFighter(fighter, dt);
   if (fighter.knockdown) return null;
-  updateRushCommand(fighter, command, x, z);
+  if (fighter.rush) {
+    const rush = fighter.rush;
+    const axisInput = Math.sign(rush.x ? x : z);
+    const braking = axisInput !== rush.axisInput && forwardOf(rush, x, z) < 0;
+    rush.axisInput = axisInput;
+    if (braking || command.block || command.interact || command.taunt || command.signature || command.pin || !fighter.health) {
+      fighter.rush = fighter.lean = null;
+      if (fighter.motion?.kind === 'rebound') fighter.motion = null;
+      if (fighter.attack?.name === 'clothesline') fighter.attack = null;
+      setPose(fighter, 'idle');
+      if (braking) return null;
+    } else if (!fighter.attack) {
+      rush.queued ||= runningMove(command);
+    }
+  }
   if (fighter.motion) return advanceMotion(match, fighter, command, dt);
   if (fighter.attack) {
     advanceAttack(fighter, fighter.attack.target === 'referee' ? referee : opponent, command, dt);
@@ -455,6 +510,7 @@ function advanceWrestler(match, fighter, opponent, command, dt, preference) {
   if (fighter.recover > 0) {
     fighter.recover = Math.max(0, fighter.recover - dt);
     if (fighter.recover === 0) setPose(fighter, 'idle');
+    else if (fighter.pose === 'dive' && fighter.age + EPSILON >= DIVE_CONTACT_TIME) setPose(fighter, 'land');
     return null;
   }
 
@@ -468,21 +524,27 @@ function advanceWrestler(match, fighter, opponent, command, dt, preference) {
     interact(fighter, action);
     return null;
   }
+  if (fighter.lean && !exhausted) {
+    const normal = inward(fighter.lean);
+    if (command.block) {
+      fighter.lean = null;
+      setPose(fighter, 'block');
+    } else if (fighter.rush ? fighter.age + EPSILON >= ROPE_LOAD_TIME : forwardOf(normal, x, z) >= 0) {
+      releaseRope(fighter, command);
+    }
+    return null;
+  }
+  if (fighter.rush) {
+    if (fighter.rush.queued) beginRunningMove(fighter);
+    else advanceRun(fighter, dt);
+    return null;
+  }
   if (!exhausted && command.jump) {
     beginJump(fighter, command);
     return null;
   }
   if (fighter.corner) return null;
 
-  if (fighter.lean) {
-    const normal = inward(fighter.lean);
-    if (forwardOf(normal, x, z) >= 0) releaseRope(fighter, command, x, z);
-    return null;
-  }
-  if (fighter.rush?.queued) {
-    beginRushStrike(fighter);
-    return null;
-  }
   if (command.signature && canUseSignature(fighter)) {
     const target = groundTarget(fighter, opponent, referee, SIGNATURES[fighter.id], preference);
     setFacing(fighter, target);
@@ -527,14 +589,7 @@ function advanceWrestler(match, fighter, opponent, command, dt, preference) {
   }
 
   const length = Math.max(1, Math.hypot(x, z));
-  const rush = fighter.rush;
-  const boost = rush && forwardOf(rush, x, z) > 0
-    ? 1 + RUSH_BOOST * rush.compression * rush.remaining / RUSH_WINDOW : 1;
-  const speed = boost * speedFactor(fighter);
-  if (rush) {
-    rush.remaining -= dt;
-    if (rush.remaining <= EPSILON) fighter.rush = null;
-  }
+  const speed = speedFactor(fighter);
   const nextX = fighter.x + x / length * WALK.x * dt * speed;
   const nextZ = fighter.z + z / length * WALK.z * dt * speed;
   const point = surfacePoint(fighter, nextX, nextZ);
@@ -549,7 +604,7 @@ function advanceWrestler(match, fighter, opponent, command, dt, preference) {
   } else {
     if (movementX !== 0) fighter.facing = Math.sign(movementX);
     setPose(fighter, x || z ? 'walk' : 'idle');
-    fighter.gait = boost > 1.05 ? 'run' : 'walk';
+    fighter.gait = 'walk';
   }
   return null;
 }
@@ -558,6 +613,12 @@ function jumpContactWith(fighter, opponent, jump) {
   const { motion, previousHeight, landed } = jump;
   const sameSurface = grounded(opponent) && opponent.surface === motion.to.surface;
   const overlap = sameSurface && inRange(fighter, opponent, 23, 10);
+  if (motion.running) {
+    if (landed && overlap && opponent.pose === 'down') {
+      return { damage: 10, facing: fighter.facing, aerial: true, atMat: true };
+    }
+    return null;
+  }
   if (motion.fromCorner) {
     const top = opponent.height + (opponent.pose === 'down' ? 7 : 19);
     const overFloor = fighter.x <= -FLOOR.apron || fighter.x >= RING.width + FLOOR.apron || fighter.z >= FLOOR.threshold;
@@ -594,9 +655,11 @@ function groundContactWith(fighter, opponent, move, againstReferee = false) {
   }
   if (!grounded(opponent) || fighter.surface !== opponent.surface || opponent.pose === 'down' || opponent.recover > EPSILON ||
       !inRange(fighter, opponent, move.reach, move.depth)) return null;
-  if (attack.name === 'rush') {
-    if (opponent.pose === 'block' || forwardOf(attack, opponent.x - fighter.x, opponent.z - fighter.z) < -3) return null;
-    return { damage: move.damage, fall: false, push: { x: attack.x * 8, z: attack.z * 8 } };
+  if (move.activeUntil) {
+    if (forwardOf(attack, opponent.x - fighter.x, opponent.z - fighter.z) < -3) return null;
+    if (opponent.pose === 'block') return { blocked: true };
+    return { damage: move.damage, fall: true, facing: fighter.facing,
+      push: { x: attack.x * 8, z: attack.z * 8 } };
   }
   if (attack.name === 'strike' && opponent.pose === 'block') return null;
   if ((opponent.x - fighter.x) * fighter.facing < -3) return null;
@@ -619,14 +682,15 @@ function attackContact(fighter, opponent, referee) {
   if (!attack || attack.spent) return null;
   const move = attackTimeline(fighter);
   if (attack.time + EPSILON < move.impact) return null;
-  attack.spent = true;
-  if (attack.target !== 'referee') {
-    const contact = groundContactWith(fighter, opponent, move);
-    if (contact) return contact;
+  if (move.activeUntil && attack.time > move.activeUntil + EPSILON) return null;
+  let contact = attack.target !== 'referee' && groundContactWith(fighter, opponent, move);
+  if (!contact && canHitReferee(referee) && attack.name !== 'shove') {
+    const hit = groundContactWith(fighter, referee, move, true);
+    if (hit) contact = { ...hit, referee: true, heavy: attack.name !== 'strike' };
   }
-  if (!canHitReferee(referee) || attack.name === 'shove') return null;
-  const contact = groundContactWith(fighter, referee, move, true);
-  return contact && { ...contact, referee: true, heavy: attack.name !== 'strike' };
+  attack.spent = Boolean(contact) || !move.activeUntil;
+  if (contact && move.activeUntil) fighter.rush = null;
+  return contact && !contact.blocked ? contact : null;
 }
 
 function scaleAttack(fighter, attack) {
@@ -863,6 +927,7 @@ function contactReferee(match, index, contact, incoming) {
 
 function separate(fighters) {
   const [a, b] = fighters;
+  if (fighters.some(f => f.rush || ATTACKS[f.attack?.name]?.activeUntil)) return;
   if (!grounded(a) || !grounded(b) || a.surface !== b.surface ||
       a.pose === 'down' || b.pose === 'down' || Math.abs(a.z - b.z) >= 5) return;
   const delta = b.x - a.x;
@@ -985,22 +1050,12 @@ function pickBotPlan(match) {
 }
 
 function ropePlanCommand(match, plan) {
-  const [player, fighter] = match.fighters;
-  const bot = match.bot;
+  const fighter = match.fighters[1];
   const normal = inward(plan.side).x;
   if (fighter.lean === plan.side) {
     if (fighter.age < 0.18) return { x: -normal };
     plan.released = true;
-  }
-  if (fighter.lean === plan.side || fighter.rush) {
-    const forward = (player.x - fighter.x) * normal;
-    const ready = fighter.lean ? forward <= 47 : forward <= 31;
-    if (ready && forward >= 3 && Math.abs(player.z - fighter.z) <= 8 && grounded(player)) {
-      startGuard(match);
-      bot.cooldown = 0.83;
-      return { x: normal, strike: true };
-    }
-    return { x: normal };
+    return {};
   }
   if (plan.released) {
     startGuard(match);
@@ -1015,7 +1070,7 @@ function botDefense(match) {
   const [player, fighter] = match.fighters;
   const bot = match.bot;
   const attack = player.attack;
-  const blockable = attack && (attack.name === 'strike' || attack.name === 'rush' ||
+  const blockable = attack && (attack.name === 'strike' || ATTACKS[attack.name]?.activeUntil ||
     (attack.name === 'signature' && !SIGNATURES[player.id].grab));
   if (!blockable ||
       attack.spent || attack.time < 0.06 || !inRange(fighter, player, 29, 9)) return null;
@@ -1167,6 +1222,23 @@ function botInput(match, dt) {
 
   if (fighter.attack) return botComboCommand(match, fighter);
   if (fighter.knockdown || fighter.recover > EPSILON || fighter.motion || fighter.pose === 'taunt') return {};
+  if (fighter.rush) {
+    const rush = fighter.rush;
+    const dx = player.x - fighter.x, dz = player.z - fighter.z;
+    const ahead = forwardOf(rush, dx, dz);
+    const across = Math.abs(rush.x ? dz : dx);
+    if (across > (rush.x ? 8 : 13) || player.surface !== 'mat') return { block: true };
+    if (!fighter.lean && grounded(player) && ahead >= 3) {
+      if (player.knockdown) {
+        if (Math.abs(ahead - rush.speed * GROUND_JUMP_TIME) < 7) return { jump: true };
+      } else if (ahead <= rush.speed * 0.08 + 14) {
+        startGuard(match);
+        bot.cooldown = 0.83;
+        return bot.random() < 0.5 ? { throw: true } : { strike: true };
+      }
+    }
+    return {};
+  }
   const returning = fighter.surface === 'floor' && match.outside.elapsed >= RINGSIDE_RETURN;
   if (player.knockdown && fighter.health > 0 && fighter.surface === player.surface && !returning) {
     return botFollowUp(match, fighter, player);

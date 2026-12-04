@@ -1,7 +1,7 @@
 import { ROSTER } from './roster.mjs';
 import { connectRoom, roomFromLink, roomLink, savedSeat } from './online.mjs';
 
-export function createRoomMenu({ art, menu, showPanel, focus, home, fight, snapshot }) {
+export function createRoomMenu({ art, menu, showPanel, focus, home, fight, snapshot, presentingPin }) {
   const get = id => document.getElementById(id);
   const options = get('room-options'), status = get('room-status'), feedback = get('share-status'), link = get('room-link');
   const presence = get('room-presence');
@@ -137,6 +137,11 @@ export function createRoomMenu({ art, menu, showPanel, focus, home, fight, snaps
       panel('Match paused', other.paused ? 'Your friend paused the match.' : 'Match paused.', buttons);
       return;
     }
+    if (isPlaying && phase === 'result' && room.result.reason === 'pin' && presentingPin()) return;
+    if (isPlaying && ['fighters', 'arena', 'versus'].includes(phase)) {
+      isPlaying = false;
+      showPanel();
+    }
     if (phase === 'waiting') {
       const buttons = [['copy', 'Copy invitation link', () => share(false)]];
       if (typeof navigator.share === 'function') buttons.push(['share', 'Share invitation', () => share(true)]);
@@ -186,6 +191,7 @@ export function createRoomMenu({ art, menu, showPanel, focus, home, fight, snaps
       else panel('Match invitation', '', [['join', 'Join room', () => start(id)], ['exit', 'Main menu', exit]]);
     },
     select(action, id) { command('select', { [action]: id }); },
+    finishPin() { if (isPlaying && room?.phase === 'result') update(room, seat.index); },
     back() {
       if (!room || !session) exit();
       else if (room.phase === 'fight' && room.players[seat.index].paused) command('pause', { paused: false });

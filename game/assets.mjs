@@ -3,7 +3,7 @@ import { ROSTER } from './roster.mjs';
 
 const asset = (name) => new URL(`assets/${name}`, import.meta.url);
 const fighterPoses = [
-  'idle', 'walk', 'run', 'block', 'strike', 'throw', 'clinch', 'held', 'hit', 'down',
+  'idle', 'walk', 'run', 'block', 'strike', 'throw', 'bodyPress', 'clothesline', 'clinch', 'held', 'hit', 'down',
   'rise', 'pin', 'lean', 'rebound', 'jump', 'dive', 'land', 'climb', 'perch', 'descend',
   'fall', 'exit', 'enter', 'taunt', 'signature', 'grappling', 'caughtVertical', 'caughtLow',
   'caughtSide', 'caughtPress', 'caughtShoulder', 'caughtBody', 'caughtOverhead', 'caughtHip'

@@ -147,6 +147,7 @@ function poseTime(match, actor, strides) {
   if (hold && (actor.pose === 'grappling' || actor.pose.startsWith('caught'))) {
     return hold.elapsed / hold.duration;
   }
+  if (actor.pose === 'dive' && (!actor.motion || actor.motion.lateStrike)) return 0.5;
   if (actor.motion) return actor.motion.elapsed / actor.motion.duration;
   if (actor.pose === 'walk') return actor.strideDistance / (strides?.[actor.id] ?? 28);
   if (actor.recover > 0 && ['hit', 'rise', 'land'].includes(actor.pose)) {
@@ -186,9 +187,18 @@ export function createRenderer(canvas, art) {
   function placeSprite(arena, actor) {
     const { name, pose, motion, gait, animationTime, repeat } = actor;
     const action = motion?.kind === 'rebound' ? 'rebound' : pose === 'walk' && gait === 'run' ? 'run' : pose;
-    const sequence = art.clips[`${name}.${action}`];
+    const runningAttack = actor.attack?.name;
+    const clip = runningAttack === 'clothesline' || runningAttack === 'bodyPress' ? runningAttack : action;
+    const sequence = art.clips[`${name}.${clip}`];
     actor.frame = frameAt(sequence, animationTime, repeat && action !== 'rebound');
     actor.position = actorPosition(arena, actor);
+    const edge = actor.lean || motion?.edge;
+    if (edge) {
+      const [dx, dy] = ropeOffset[edge];
+      const flex = actor.lean ? Math.min(1, actor.age * 5.6) : motion.flex * (1 - motion.elapsed / motion.duration);
+      actor.position[0] += Math.round(dx * flex);
+      actor.position[1] += Math.round(dy * flex);
+    }
   }
 
   function drawSprite(actor) {

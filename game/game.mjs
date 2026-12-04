@@ -74,6 +74,7 @@ const resultText = {
   countout: 'Your opponent was counted out.',
   'double-countout': 'Both wrestlers were counted out.'
 };
+const PIN_RESULT_SECONDS = 0.65;
 const held = new Set();
 const buffered = new Map();
 const gamepadBuffer = new Map();
@@ -292,7 +293,8 @@ function updateCall(refereeMessage) {
     if (pin && match.fighters[1 - pin.attacker].health === 0) yLabel = '';
     gamepad.setLabel('Y', yLabel);
     const clinch = hold || refereeAction;
-    gamepad.setLabel('B', clinch?.index === 0 && clinch.phase === 'clinch' ? 'Throw' : 'Grapple');
+    gamepad.setLabel('B', player.rush ? 'Clothesline' :
+      clinch?.index === 0 && clinch.phase === 'clinch' ? 'Throw' : 'Grapple');
   }
   if (!combatHints || pin || knockdown) {
     setFooterHint('');
@@ -301,7 +303,9 @@ function updateCall(refereeMessage) {
 
   let hint = '';
   const interaction = availableInteraction(player)?.name;
-  if (hold) {
+  if (player.rush) {
+    hint = `${keys.strike} — Body press · ${keys.throw} — Clothesline · ${keys.jump} — Jump`;
+  } else if (hold) {
     if (hold.phase === 'clinch') {
       if (hold.index === 1) hint = `${keys.pin} — Escape ${hold.escape}/${hold.needed}`;
       else if (!hold.contact.signature && !hold.queued) hint = `${keys.throw} — Throw`;
@@ -325,8 +329,6 @@ function updateCall(refereeMessage) {
     hint = `${keys.jump} — Dive · ${keys.interact} — Climb down`;
   } else if (interaction) {
     hint = `${keys.interact} — ${interactionNames[interaction]}`;
-  } else if (player.rush && !player.rush.queued) {
-    hint = `${keys.strike} — Running strike`;
   } else if (player.combo) {
     hint = player.combo.hits === 2 ? `${keys.throw} — Finish combo` : `${keys.strike} or ${keys.throw} — Continue combo`;
   }
@@ -411,6 +413,7 @@ function input() {
 }
 
 function sendOnlineInput() {
+  if (latestSnapshot?.end) return;
   const cmd = input();
   const changed = !lastHeld || cmd.x !== lastHeld.x || cmd.z !== lastHeld.z || cmd.block !== lastHeld.block;
   if (changed || cmd.pin || cmd.throw || cmd.jump || cmd.strike || cmd.interact || cmd.signature || cmd.taunt || cmd.ropeBreak) {
@@ -422,10 +425,13 @@ function sendOnlineInput() {
 function onlineFrame(now) {
   if (!onlineFight || !latestSnapshot) return;
   sendOnlineInput();
-  const fraction = Math.max(0, Math.min(1, (now - receivedAt) / 50));
+  const sinceSnapshot = Math.max(0, now - receivedAt);
+  const fraction = Math.min(1, sinceSnapshot / 50);
   match = interpolate(previousSnapshot, latestSnapshot, fraction);
+  if (match.end) resultDisplayTime = sinceSnapshot / 1000;
   render();
-  frameId = requestAnimationFrame(onlineFrame);
+  if (match.end?.reason === 'pin' && resultDisplayTime >= PIN_RESULT_SECONDS) rooms.finishPin();
+  if (onlineFight) frameId = requestAnimationFrame(onlineFrame);
 }
 
 function showRoomPanel() {
@@ -544,7 +550,7 @@ function tick(now) {
     advanceReferee(match.referee, match.elapsed + resultDisplayTime);
   }
   render();
-  const resultDelay = match.end?.reason === 'pin' ? 0.65 : 0.4;
+  const resultDelay = match.end?.reason === 'pin' ? PIN_RESULT_SECONDS : 0.4;
   const timedResult = match.end?.reason === 'time' || match.end?.reason === 'stamina';
   if (match.end && match.referee.phase !== 'fleeing' && (timedResult || resultDisplayTime >= resultDelay)) {
     finish();
@@ -646,7 +652,8 @@ async function boot() {
       else audio.setTrack('crowd');
     }, Object.keys(art.avatars), { open: () => rooms.open(), back: () => rooms.back(), select: (action, id) => rooms.select(action, id) });
     rooms = createRoomMenu({ art, menu, showPanel: showRoomPanel, home: showMenu,
-      focus: button => menu.focusOnline(button), fight: prepareOnlineFight, snapshot: receiveSnapshot });
+      focus: button => menu.focusOnline(button), fight: prepareOnlineFight, snapshot: receiveSnapshot,
+      presentingPin: () => latestSnapshot?.end?.reason === 'pin' && resultDisplayTime < PIN_RESULT_SECONDS });
     showMenu();
     rooms.invitation();
   } catch (error) {

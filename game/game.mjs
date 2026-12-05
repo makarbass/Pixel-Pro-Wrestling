@@ -1,7 +1,7 @@
 import { createRoomMenu } from './room-menu.mjs';
 import { interpolate, localView } from './online.mjs';
 import {
-  availableInteraction, canPin, canPinReferee, canReachRopes, createMatch, STEP, stepMatch
+  availableInteraction, canControlDown, canPin, canPinReferee, canReachRopes, createMatch, defenseOptions, STEP, stepMatch
 } from './match.mjs';
 import { createRenderer, loadArt } from './render.mjs';
 import { drawPixelText } from './pixel-text.mjs';
@@ -285,30 +285,49 @@ function updateCall(refereeMessage) {
   const refereePinAvailable = canPinReferee(match, 0);
   const refereeAction = referee.interaction;
   const refereePinning = refereeAction?.index === 0 && refereeAction.phase === 'pin';
+  const { catchJump, roll } = hold || pin || refereeAction?.index === 0 ? {} : defenseOptions(player, opponent);
+  const canLift = canControlDown(match, 0);
+  const canDrag = canLift && player.surface === 'mat';
+  const controlling = hold?.index === 0 && (hold.phase === 'carry' || hold.phase === 'drag');
   if (gamepadLayout.matches) {
     const context = contextAction(match, pinAvailable || refereePinAvailable);
     const escaping = pin?.attacker === 1 || hold?.index === 1;
     let yLabel = player.health > 0 ? 'Block' : '';
     if (context === 'pin') yLabel = escaping ? 'Escape' : knockdown ? 'Get up' : 'Pin';
+    if (knockdown && !pin) yLabel = 'Get up';
+    if (controlling) yLabel = 'Release';
     if (pin && match.fighters[1 - pin.attacker].health === 0) yLabel = '';
     gamepad.setLabel('Y', yLabel);
     const clinch = hold || refereeAction;
-    gamepad.setLabel('B', player.rush ? 'Clothesline' :
-      clinch?.index === 0 && clinch.phase === 'clinch' ? 'Throw' : 'Grapple');
+    let bLabel = 'Grapple';
+    if (player.rush) bLabel = 'Clothesline';
+    else if (catchJump) bLabel = 'Catch';
+    else if (canDrag) bLabel = 'Drag';
+    else if (hold?.index === 0 && hold.phase === 'carry' || clinch?.index === 0 && clinch.phase === 'clinch') bLabel = 'Throw';
+    else if (controlling || hold?.phase === 'toss') bLabel = '';
+    gamepad.setLabel('B', bLabel);
+    gamepad.setLabel('X', roll ? 'Roll' : 'Jump');
   }
-  if (!combatHints || pin || knockdown) {
+  if (!combatHints || pin || knockdown && !roll) {
     setFooterHint('');
     return;
   }
 
   let hint = '';
   const interaction = availableInteraction(player)?.name;
-  if (player.rush) {
+  if (roll || catchJump) {
+    hint = [roll && `Direction + ${keys.jump} — Roll`, catchJump && `${keys.throw} — Catch`].filter(Boolean).join(' · ');
+  } else if (player.rush) {
     hint = `${keys.strike} — Body press · ${keys.throw} — Clothesline · ${keys.jump} — Jump`;
   } else if (hold) {
-    if (hold.phase === 'clinch') {
+    if (hold.phase === 'carry') {
+      hint = controlling ? `${keys.throw} — Throw · ${keys.pin} — Release` :
+        `Tap ${keys.pin} — Escape ${hold.escape}/${hold.needed}`;
+    } else if (hold.phase === 'drag' && controlling) {
+      hint = `Move — Drag · ${keys.interact} — Lift · ${keys.pin} — Release`;
+    } else if (hold.phase === 'clinch') {
       if (hold.index === 1) hint = `${keys.pin} — Escape ${hold.escape}/${hold.needed}`;
-      else if (!hold.contact.signature && !hold.queued) hint = `${keys.throw} — Throw`;
+      else if (!hold.contact.signature) hint = `${keys.throw} — Throw · ${keys.interact} — Lift`;
     }
   } else if (refereeAction) {
     if (refereeAction.index === 1) hint = `${keys.strike} — Interrupt`;
@@ -316,6 +335,9 @@ function updateCall(refereeMessage) {
     else if (refereeAction.phase === 'clinch' && !refereeAction.signature && !refereeAction.queued) {
       hint = `${keys.throw} — Throw the referee`;
     }
+  } else if (canLift) {
+    hint = [canDrag && `${keys.throw} — Drag`, `${keys.interact} — Lift`,
+      pinAvailable && `${keys.pin} — Pin`].filter(Boolean).join(' · ');
   } else if (pinAvailable) {
     hint = `Press ${keys.pin} to pin`;
     if (opponent.knockdown) hint += ` · ${Math.ceil(opponent.knockdown.deadline - match.elapsed - 1e-8)}s to get up`;
@@ -532,7 +554,10 @@ function tick(now) {
     } else if (match.outside.count > previousCount) {
       describe(`Countout ${match.outside.count}.`);
     } else if (match.hold !== previousHold && match.hold) {
-      if (match.hold.contact.signature && (match.hold.index === 0 || !combatHints)) describe('Signature grapple.');
+      if (match.hold.phase === 'carry') describe(match.hold.index === 0 ? 'Carrying your opponent.' :
+        combatHints ? `Lifted. Tap ${keys.pin} to escape.` : 'Lifted.');
+      else if (match.hold.phase === 'drag') describe(match.hold.index === 0 ? 'Dragging your opponent.' : 'Being dragged.');
+      else if (match.hold.contact.signature && (match.hold.index === 0 || !combatHints)) describe('Signature grapple.');
       else if (!combatHints) describe('Grapple.');
       else if (match.hold.index === 1) describe(`Grapple. Tap ${keys.pin} ${match.hold.needed} times to escape.`);
       else describe(`Grapple. Press ${keys.throw} to throw.`);

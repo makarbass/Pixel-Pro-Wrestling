@@ -144,6 +144,7 @@ function poseTime(match, actor, strides) {
       : 0.40 + Math.max(0, time - impact) / (duration - impact) * 0.60;
   }
   const hold = match.hold || match.referee.interaction;
+  if (hold?.phase === 'toss') return hold.elapsed / hold.duration;
   if (hold && (actor.pose === 'grappling' || actor.pose.startsWith('caught'))) {
     return hold.elapsed / hold.duration;
   }
@@ -170,6 +171,10 @@ function alignHold(match, actors) {
   if (!lifter.frame.contact || !partner.frame.contact) return;
   const grip = worldContact(lifter);
   const held = worldContact(partner);
+  if (match.hold.phase === 'drag') {
+    partner.position[0] += clamp(grip[0] - held[0], -12, 12);
+    return;
+  }
   const phase = elapsed / duration;
   if (match.hold.phase === 'clinch') {
     partner.position[0] += (grip[0] - held[0]) * Math.min(1, elapsed / 0.10);
@@ -276,7 +281,7 @@ export function createRenderer(canvas, art) {
       ...fighter,
       name: fighter.id,
       animationTime: poseTime(match, fighter, art.strides),
-      repeat: ['idle', 'walk', 'clinch', 'held'].includes(fighter.pose),
+      repeat: ['idle', 'walk', 'clinch', 'held', 'carry', 'drag'].includes(fighter.pose),
       depth: fighter.z + (pinning === index ? 0.05 : 0)
     }));
     const refereeTime = match.elapsed + presentation;

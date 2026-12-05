@@ -5,7 +5,8 @@ const asset = (name) => new URL(`assets/${name}`, import.meta.url);
 const fighterPoses = [
   'idle', 'walk', 'run', 'block', 'strike', 'throw', 'bodyPress', 'clothesline', 'clinch', 'held', 'hit', 'down',
   'rise', 'pin', 'lean', 'rebound', 'jump', 'dive', 'land', 'climb', 'perch', 'descend',
-  'fall', 'exit', 'enter', 'taunt', 'signature', 'grappling', 'caughtVertical', 'caughtLow',
+  'fall', 'exit', 'enter', 'taunt', 'signature', 'catch', 'roll', 'rollDown',
+  'carry', 'carried', 'drag', 'dragged', 'toss', 'grappling', 'caughtVertical', 'caughtLow',
   'caughtSide', 'caughtPress', 'caughtShoulder', 'caughtBody', 'caughtOverhead', 'caughtHip'
 ];
 const refereePoses = ['idle', 'walk', 'ready', 'slap', 'count', 'finish'];

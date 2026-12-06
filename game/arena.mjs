@@ -30,7 +30,7 @@ export function surfacePoint(fighter, x, z) {
 }
 
 export function nearCorner(fighter) {
-  return CORNERS.find(({ x, z }) => Math.abs(x - fighter.x) <= 13 && Math.abs(z - fighter.z) <= 8);
+  return CORNERS.find(({ x, z }) => Math.abs(x - fighter.x) <= 17 && Math.abs(z - fighter.z) <= 11);
 }
 
 export function edgePressed(x, z, point) {

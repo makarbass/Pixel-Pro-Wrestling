@@ -57,7 +57,7 @@ export function createFaceInput(onPress, onRelease, clock = globalThis, now = ()
     const active = press.activation;
     if (active && !active.released) {
       active.released = true;
-      onRelease(active.action);
+      onRelease(active.action, cancelled);
     }
   }
 

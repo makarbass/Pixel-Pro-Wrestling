@@ -1,9 +1,11 @@
 import { createRoomMenu } from './room-menu.mjs';
 import { interpolate, localView } from './online.mjs';
 import {
-  availableInteraction, canControlDown, canPin, canPinReferee, canReachRopes, createMatch, defenseOptions, STEP, stepMatch
+  availableInteraction, canControlDown, cancelRopePress, canPin, canPinReferee, canReachRopes,
+  createMatch, defenseOptions, STEP, stepMatch
 } from './match.mjs';
-import { createRenderer, loadArt } from './render.mjs';
+import { ArtLoadError, loadArt } from './assets.mjs';
+import { createRenderer } from './render.mjs';
 import { drawPixelText } from './pixel-text.mjs';
 import { createMatchMenu } from './menu.mjs';
 import { createGameAudio } from './audio.mjs';
@@ -100,6 +102,9 @@ let resultDisplayTime = 0;
 let paintedClock;
 let controlScheme = gamepadLayout.matches ? 'gamepad' : 'keyboard';
 let gamepadGuard = false;
+let gamepadInteract = false;
+let interactDirection;
+let interactCancelled = false;
 let overlayChoice;
 
 const gamepad = createGamepad(gamepadRoot, {
@@ -107,12 +112,17 @@ const gamepad = createGamepad(gamepadRoot, {
   onButton: handleGamepadButton,
   onDirection: handleGamepadDirection,
   onPress: pressGamepadAction,
-  onRelease(action) {
+  onRelease(action, cancelled) {
     if (action === 'context' || action === 'guard') gamepadGuard = false;
+    if (action === 'interact') {
+      gamepadInteract = false;
+      if (cancelled) cancelInteractInput();
+    }
   }
 });
 
 function bufferAction(buffer, action) {
+  if (action === 'interact') interactDirection = movementInput();
   buffer.set(action, (buffer.get(action) || 0) + 1);
   if (onlineFight && mode === 'fight') sendOnlineInput();
 }
@@ -124,6 +134,7 @@ function pressGamepadAction(action) {
     return;
   }
   const contextual = action === 'context';
+  if (action === 'interact') gamepadInteract = true;
   if (contextual) action = contextAction(match, canPin(match, 0) || canPinReferee(match, 0));
   if (action === 'guard') {
     gamepadGuard = true;
@@ -213,6 +224,7 @@ function showOverlay(heading, body = '', primary = '', menu = true) {
 
 function setMode(next) {
   clearGamepadInput();
+  if (next === 'fight') interactCancelled = false;
   mode = next;
   if (mode !== 'fight') fighterProgress.hide();
   const onRing = mode === 'fight' || mode === 'paused' || mode === 'result';
@@ -314,7 +326,8 @@ function updateCall(refereeMessage) {
   }
 
   let hint = '';
-  const interaction = availableInteraction(player)?.name;
+  const action = availableInteraction(player);
+  const interaction = action?.name;
   if (roll || catchJump) {
     hint = [roll && `Direction + ${keys.jump} — Roll`, catchJump && `${keys.throw} — Catch`].filter(Boolean).join(' · ');
   } else if (player.rush) {
@@ -349,6 +362,10 @@ function updateCall(refereeMessage) {
     hint = `${keys.strike} — Air strike`;
   } else if (interaction === 'descend') {
     hint = `${keys.jump} — Dive · ${keys.interact} — Climb down`;
+  } else if (interaction === 'rope') {
+    const run = player.health > 0 ? `Hold ${keys.interact} — Run the ropes` : '';
+    const exit = action.gate ? `Out + tap ${keys.interact} — Leave the ring` : '';
+    hint = [run, exit].filter(Boolean).join(' · ');
   } else if (interaction) {
     hint = `${keys.interact} — ${interactionNames[interaction]}`;
   } else if (player.combo) {
@@ -382,7 +399,15 @@ function render() {
   fighterProgress.show(progress, anchor, combatHints);
 }
 
+function cancelInteractInput() {
+  buffered.delete('interact');
+  gamepadBuffer.delete('interact');
+  interactDirection = undefined;
+  interactCancelled = true;
+}
+
 function clearKeyboardInput() {
+  if (held.has('KeyE') || buffered.has('interact')) cancelInteractInput();
   held.clear();
   buffered.clear();
 }
@@ -400,22 +425,25 @@ function stopClock() {
   accumulated = 0;
 }
 
-function input() {
+function movementInput() {
   const directions = new Set();
   for (const key of held) {
     if (movement[key]) directions.add(movement[key]);
   }
-  const count = (action) => (buffered.get(action) || 0) + (gamepadBuffer.get(action) || 0);
-  const jump = Boolean(count('jump'));
-  let direction = gamepad.movement;
   if (directions.size) {
-    direction = {
+    return {
       x: Number(directions.has('right')) - Number(directions.has('left')),
       z: Number(directions.has('front')) - Number(directions.has('back'))
     };
-  } else if (jump) {
-    direction = joystickJumpDirection(direction);
   }
+  return gamepad.movement;
+}
+
+function input() {
+  const count = (action) => (buffered.get(action) || 0) + (gamepadBuffer.get(action) || 0);
+  const jump = Boolean(count('jump'));
+  const movement = movementInput();
+  const direction = jump && movement === gamepad.movement ? joystickJumpDirection(movement) : movement;
   const command = {
     x: direction.x,
     z: direction.z,
@@ -426,19 +454,27 @@ function input() {
     throw: count('throw'),
     jump,
     interact: Boolean(count('interact')),
+    interactHeld: held.has('KeyE') || gamepadInteract,
+    cancelInteract: interactCancelled,
+    interactX: interactDirection?.x,
+    interactZ: interactDirection?.z,
     taunt: Boolean(count('taunt')),
     pin: count('pin')
   };
   buffered.clear();
   gamepadBuffer.clear();
+  interactCancelled = false;
+  interactDirection = undefined;
   return command;
 }
 
 function sendOnlineInput() {
   if (latestSnapshot?.end) return;
   const cmd = input();
-  const changed = !lastHeld || cmd.x !== lastHeld.x || cmd.z !== lastHeld.z || cmd.block !== lastHeld.block;
-  if (changed || cmd.pin || cmd.throw || cmd.jump || cmd.strike || cmd.interact || cmd.signature || cmd.taunt || cmd.ropeBreak) {
+  const changed = !lastHeld || cmd.x !== lastHeld.x || cmd.z !== lastHeld.z ||
+    cmd.block !== lastHeld.block || cmd.interactHeld !== lastHeld.interactHeld;
+  if (changed || cmd.pin || cmd.throw || cmd.jump || cmd.strike || cmd.interact ||
+      cmd.cancelInteract || cmd.signature || cmd.taunt || cmd.ropeBreak) {
     rooms.input(cmd);
     lastHeld = cmd;
   }
@@ -605,6 +641,7 @@ function startFight(chosen = selection) {
 function pauseFight() {
   if (mode !== 'fight' || match.end) return;
   if (onlineFight) { rooms.pause(); return; }
+  match.fighters.forEach(cancelRopePress);
   stopClock();
   setMode('paused');
   showOverlay('Paused', '', 'Resume Match');
@@ -663,12 +700,12 @@ function setMatchPresentation() {
   });
 }
 
-async function boot() {
+async function boot(fresh = false) {
   setMode('loading');
   showOverlay('Loading arena');
   audio.prepare();
   try {
-    art = await loadArt();
+    art = await loadArt({ fresh });
     draw = createRenderer(canvas, art);
     menu = createMatchMenu(menuRoot, art.arenas, startFight, reducedMotion, (screen, versusOffset) => {
       clearGamepadInput();
@@ -686,7 +723,7 @@ async function boot() {
     menu = undefined;
     console.error(error);
     setMode('error');
-    showOverlay('Could not load the arena', 'Try loading it again.', 'Retry', false);
+    showOverlay('Could not start the game', error instanceof ArtLoadError ? error.message : 'Try again.', 'Retry', false);
     overlayPrimary.focus({ preventScroll: true });
   }
 }
@@ -738,7 +775,7 @@ overlayMenu.addEventListener('click', showMenu);
 overlayPrimary.addEventListener('click', () => {
   if (mode === 'paused') resumeFight();
   else if (mode === 'result') startFight();
-  else if (mode === 'error') boot();
+  else if (mode === 'error') boot(true);
 });
 
 window.addEventListener('click', (event) => {

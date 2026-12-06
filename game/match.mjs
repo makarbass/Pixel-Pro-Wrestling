@@ -17,6 +17,7 @@ const EPSILON = 1e-8;
 const GRAVITY = 340;
 const PERCH_DELAY = 1.25;
 const ROPE_LOAD_TIME = 0.25;
+const ROPE_TAP_TIME = 0.18;
 const RUN_SPEED = { x: 162, z: 84 };
 const TAUNT_DURATION = 0.75;
 const TAUNT_COOLDOWN = 3.5;
@@ -80,7 +81,7 @@ function wrestler(id, x, facing) {
   return {
     id, x, z: RING.depth / 2, facing, height: RING.height, surface: 'mat',
     health: 100, pose: 'idle', age: 0, attack: null, recover: 0, knockdown: null,
-    motion: null, corner: null, lean: null, rush: null, tauntCooldown: 0,
+    motion: null, corner: null, lean: null, ropePress: null, leanTime: 0, rush: null, tauntCooldown: 0,
     signatureCooldown: 0, weakStrikeCooldown: 0, combo: null, strideDistance: 0, gait: 'walk'
   };
 }
@@ -109,6 +110,7 @@ function setPose(fighter, pose) {
   if (fighter.pose !== pose) {
     fighter.pose = pose;
     fighter.age = 0;
+    if (pose !== 'lean') cancelRopePress(fighter);
     if (pose === 'walk') fighter.strideDistance = 0;
   }
 }
@@ -190,9 +192,17 @@ export function availableInteraction(fighter) {
     const corner = nearCorner(fighter);
     if (corner) return { name: 'climb', corner };
   }
-  const gate = gatesNear(fighter).find((item) => inRange(fighter, item[fighter.surface], 6, 5));
-  if (!gate) return null;
-  return { name: fighter.surface === 'mat' ? 'exit' : 'enter', gate };
+  const gates = gatesNear(fighter);
+  if (fighter.surface === 'floor') {
+    const gate = gates.find(item => inRange(fighter, item.floor, 6, 5));
+    return gate ? { name: 'enter', gate } : null;
+  }
+  const edge = fighter.x <= 13 ? 'left' : fighter.x >= RING.width - 13 ? 'right' :
+    fighter.z <= 8 ? 'back' : fighter.z >= RING.depth - 8 ? 'front' : null;
+  if (!edge) return null;
+  const gate = gates[['left', 'right', 'front'].indexOf(edge)];
+  const exit = gate && inRange(fighter, gate.mat, 6, 5) ? gate : null;
+  return fighter.health > 0 || exit ? { name: 'rope', edge, gate: exit } : null;
 }
 
 function beginMotion(fighter, kind, point, surface, height, duration) {
@@ -387,6 +397,51 @@ function runningMove(command) {
   if (command.strike) return 'bodyPress';
   if (command.jump) return 'jump';
   return null;
+}
+
+export function cancelRopePress(fighter) {
+  fighter.ropePress = null;
+  fighter.leanTime = 0;
+}
+
+function leanOnRope(fighter, edge) {
+  fighter.lean = edge;
+  fighter.facing = inward(edge).x || fighter.facing;
+  setPose(fighter, 'lean');
+}
+
+function updateRopePress(fighter, action, command, dt) {
+  if (command.cancelInteract || command.block) {
+    cancelRopePress(fighter);
+    fighter.lean = null;
+    return false;
+  }
+  const normal = inward(action.edge);
+  if (command.interact) {
+    const outward = forwardOf(normal, command.interactX ?? command.x ?? 0, command.interactZ ?? command.z ?? 0) < -0.2;
+    fighter.ropePress = { edge: action.edge, exit: outward && Boolean(action.gate), elapsed: 0 };
+  }
+  const press = fighter.ropePress;
+  if (!press) return false;
+  if (press.edge !== action.edge || forwardOf(normal, command.x || 0, command.z || 0) > 0.2 && !command.interact) {
+    cancelRopePress(fighter);
+    return false;
+  }
+  if (!command.interactHeld) {
+    cancelRopePress(fighter);
+    if (press.exit && action.gate) interact(fighter, { name: 'exit', gate: action.gate });
+    else if (fighter.health > 0) {
+      fighter.leanTime = ROPE_TAP_TIME;
+      leanOnRope(fighter, action.edge);
+    }
+    return true;
+  }
+  if (fighter.health > 0) {
+    leanOnRope(fighter, action.edge);
+    press.elapsed += dt;
+    if (press.elapsed + EPSILON >= ROPE_LOAD_TIME) releaseRope(fighter, command);
+  }
+  return true;
 }
 
 function releaseRope(fighter, command) {
@@ -587,20 +642,33 @@ function advanceWrestler(match, fighter, opponent, command, dt, preference) {
     fighter.lean = null;
     fighter.rush = null;
   }
-  const action = command.interact && availableInteraction(fighter);
-  if (action) {
-    interact(fighter, action);
-    return null;
+  if (command.interact || fighter.ropePress) {
+    const action = availableInteraction(fighter);
+    if (action?.name === 'rope') {
+      if (updateRopePress(fighter, action, command, dt)) return null;
+    } else {
+      cancelRopePress(fighter);
+      if (command.interact && !command.cancelInteract && action) {
+        interact(fighter, action);
+        return null;
+      }
+    }
   }
   if (fighter.lean && !exhausted) {
-    const normal = inward(fighter.lean);
     if (command.block) {
       fighter.lean = null;
       setPose(fighter, 'block');
-    } else if (fighter.rush ? fighter.age + EPSILON >= ROPE_LOAD_TIME : forwardOf(normal, x, z) >= 0) {
-      releaseRope(fighter, command);
+      return null;
     }
-    return null;
+    if (fighter.rush) {
+      if (fighter.age + EPSILON >= ROPE_LOAD_TIME) releaseRope(fighter, command);
+      return null;
+    }
+    if (!x && !z && fighter.leanTime > 0) {
+      fighter.leanTime = Math.max(0, fighter.leanTime - dt);
+      if (fighter.leanTime > EPSILON) return null;
+    }
+    fighter.lean = null;
   }
   if (fighter.rush) {
     if (fighter.rush.queued) beginRunningMove(fighter);
@@ -663,15 +731,13 @@ function advanceWrestler(match, fighter, opponent, command, dt, preference) {
   const point = surfacePoint(fighter, nextX, nextZ);
   const edge = !exhausted && fighter.surface === 'mat' && edgePressed(nextX, nextZ, point);
   const movementX = point.x - fighter.x;
+  const movementZ = point.z - fighter.z;
   Object.assign(fighter, point);
   if (edge) {
-    fighter.rush = null;
-    fighter.lean = edge;
-    fighter.facing = inward(edge).x || fighter.facing;
-    setPose(fighter, 'lean');
+    leanOnRope(fighter, edge);
   } else {
     if (movementX !== 0) fighter.facing = Math.sign(movementX);
-    setPose(fighter, x || z ? 'walk' : 'idle');
+    setPose(fighter, movementX || movementZ ? 'walk' : 'idle');
     fighter.gait = 'walk';
   }
   return null;
@@ -1295,10 +1361,9 @@ function pickBotPlan(match) {
 function ropePlanCommand(match, plan) {
   const fighter = match.fighters[1];
   const normal = inward(plan.side).x;
-  if (fighter.lean === plan.side) {
-    if (fighter.age < 0.18) return { x: -normal };
+  if (availableInteraction(fighter)?.edge === plan.side) {
     plan.released = true;
-    return {};
+    return { interact: !fighter.ropePress, interactHeld: true };
   }
   if (plan.released) {
     startGuard(match);
@@ -1524,7 +1589,13 @@ function botInput(match, dt) {
       }
       const gate = bot.ringsideGate;
       if (gate && match.outside.elapsed < RINGSIDE_RETURN - 0.65) {
-        return inRange(fighter, gate.mat, 5, 4) ? { interact: true } : steer(fighter, gate.mat);
+        const action = availableInteraction(fighter);
+        if (inRange(fighter, gate.mat, 5, 4) && action?.gate && action.edge &&
+            inRange(action.gate.floor, gate.floor, 5, 4)) {
+          const direction = inward(action.edge);
+          return { x: -direction.x, z: -direction.z, interact: true };
+        }
+        return steer(fighter, gate.mat);
       }
       return steer(fighter, BOT_HOME[bot.style]);
     }

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { createMatch, stepMatch, STEP } from '../game/match.mjs';
+import { cancelRopePress, createMatch, stepMatch, STEP } from '../game/match.mjs';
 import { ROOM_PROTOCOL, VERSUS_SECONDS } from '../game/room-rules.mjs';
 import { PRESETS, ROSTER } from '../game/roster.mjs';
 
@@ -24,6 +24,11 @@ function supportedBy(msg) {
 function clearInput(p) {
   p.held = {};
   p.pending = {};
+}
+
+function resetRoomInput(room) {
+  for (const player of room.players) if (player) clearInput(player);
+  room.match?.fighters.forEach(cancelRopePress);
 }
 
 function active(room) {
@@ -123,6 +128,7 @@ export function createRooms(now = Date.now) {
         p.peer.send({ type: 'closed', message: 'Room opened in another connection.' });
       }
       clearInput(p);
+      if (room.match) cancelRopePress(room.match.fighters[index]);
       return attach(room, index, peer);
     }
     if (msg.type !== 'join') return;
@@ -154,17 +160,25 @@ export function createRooms(now = Date.now) {
     if (msg.type === 'input' && active(room)) {
       if (!Number.isSafeInteger(msg.seq) || msg.seq <= p.seq) return;
       p.seq = msg.seq;
-      p.held = { x: axis(msg.x), z: axis(msg.z), block: msg.block === true };
+      p.held = { x: axis(msg.x), z: axis(msg.z), block: msg.block === true, interactHeld: msg.interactHeld === true };
       for (const key of actions) {
         if (msg[key] === true || msg[key] === 1) {
           p.pending[key] = Math.min(4, (p.pending[key] || 0) + 1);
         }
       }
+      if (msg.interact === true) {
+        p.pending.interactX = axis(msg.interactX ?? msg.x);
+        p.pending.interactZ = axis(msg.interactZ ?? msg.z);
+      }
+      if (msg.cancelInteract === true) {
+        delete p.pending.interact;
+        p.pending.cancelInteract = true;
+      }
       return;
     }
     if (msg.type === 'pause' && room.phase === 'fight') {
       p.paused = msg.paused === true;
-      room.players.forEach(clearInput);
+      resetRoomInput(room);
     } else if (!rival?.peer || msg.phase !== room.phase || msg.setup !== room.setup) {
       return;
     } else if (msg.type === 'select' && room.phase === 'fighters') {
@@ -212,7 +226,7 @@ export function createRooms(now = Date.now) {
     p.peer = null;
     p.deadline = now() + GRACE;
     p.ready = false;
-    for (const player of room.players) if (player) clearInput(player);
+    resetRoomInput(room);
     publish(room);
   }
 

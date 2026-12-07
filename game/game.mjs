@@ -300,13 +300,14 @@ function updateCall(refereeMessage) {
   const { catchJump, roll } = hold || pin || refereeAction?.index === 0 ? {} : defenseOptions(player, opponent);
   const canLift = canControlDown(match, 0);
   const canDrag = canLift && player.surface === 'mat';
-  const controlling = hold?.index === 0 && (hold.phase === 'carry' || hold.phase === 'drag');
+  const controlHold = hold?.phase === 'carry' || hold?.phase === 'drag';
+  const controlling = controlHold && hold.index === 0;
   if (gamepadLayout.matches) {
     const context = contextAction(match, pinAvailable || refereePinAvailable);
     const escaping = pin?.attacker === 1 || hold?.index === 1;
     let yLabel = player.health > 0 ? 'Block' : '';
     if (context === 'pin') yLabel = escaping ? 'Escape' : knockdown ? 'Get up' : 'Pin';
-    if (knockdown && !pin) yLabel = 'Get up';
+    if (knockdown && !pin && !controlHold) yLabel = 'Get up';
     if (controlling) yLabel = 'Release';
     if (pin && match.fighters[1 - pin.attacker].health === 0) yLabel = '';
     gamepad.setLabel('Y', yLabel);
@@ -333,9 +334,8 @@ function updateCall(refereeMessage) {
   } else if (player.rush) {
     hint = `${keys.strike} — Body press · ${keys.throw} — Clothesline · ${keys.jump} — Jump`;
   } else if (hold) {
-    if (hold.phase === 'carry') {
-      hint = controlling ? `${keys.throw} — Throw · ${keys.pin} — Release` :
-        `Tap ${keys.pin} — Escape ${hold.escape}/${hold.needed}`;
+    if (hold.phase === 'carry' && controlling) {
+      hint = `${keys.throw} — Throw · ${keys.pin} — Release`;
     } else if (hold.phase === 'drag' && controlling) {
       hint = `Move — Drag · ${keys.interact} — Lift · ${keys.pin} — Release`;
     } else if (hold.phase === 'clinch') {
@@ -592,7 +592,8 @@ function tick(now) {
     } else if (match.hold !== previousHold && match.hold) {
       if (match.hold.phase === 'carry') describe(match.hold.index === 0 ? 'Carrying your opponent.' :
         combatHints ? `Lifted. Tap ${keys.pin} to escape.` : 'Lifted.');
-      else if (match.hold.phase === 'drag') describe(match.hold.index === 0 ? 'Dragging your opponent.' : 'Being dragged.');
+      else if (match.hold.phase === 'drag') describe(match.hold.index === 0 ? 'Dragging your opponent.' :
+        combatHints ? `Being dragged. Tap ${keys.pin} to escape.` : 'Being dragged.');
       else if (match.hold.contact.signature && (match.hold.index === 0 || !combatHints)) describe('Signature grapple.');
       else if (!combatHints) describe('Grapple.');
       else if (match.hold.index === 1) describe(`Grapple. Tap ${keys.pin} ${match.hold.needed} times to escape.`);

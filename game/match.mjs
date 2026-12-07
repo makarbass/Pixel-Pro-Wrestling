@@ -45,7 +45,7 @@ const GET_UP_TIME = 4;
 const CATCH_TIME = 0.28;
 const CATCH_RECOVERY = 0.20;
 const ROLL_TIME = 0.25;
-const CARRY_TIME = 2.5;
+const CARRY_TIME = 8;
 const TOSS_TIME = 0.42;
 const RISE_TIME = 0.36;
 const WEAK_STRIKE_COOLDOWN = 1.2;
@@ -927,10 +927,14 @@ function updateKnockdowns(match, previous, commands) {
 }
 
 function releaseHold(match) {
-  const { index } = match.hold;
+  const { index, phase, elapsed } = match.hold;
   const attacker = match.fighters[index];
   const defender = match.fighters[1 - index];
-  if (match.hold.phase === 'toss') Object.assign(defender, surfacePoint(attacker, defender.x, defender.z));
+  if (phase === 'toss') Object.assign(defender, surfacePoint(attacker, defender.x, defender.z));
+  if (phase === 'drag' && defender.knockdown) {
+    defender.knockdown.startedAt += elapsed;
+    defender.knockdown.deadline += elapsed;
+  }
   match.hold = null;
   for (const fighter of [attacker, defender]) {
     resetHeight(fighter);
@@ -961,13 +965,13 @@ function placeControlledFighter(attacker, defender, dragging, lift = 24) {
   if (!dragging) defender.height += lift;
 }
 
-function beginCarry(match, index) {
+function beginCarry(match, index, escape = 0) {
   const attacker = match.fighters[index];
   const defender = match.fighters[1 - index];
   const startLift = clamp(defender.height - attacker.height, 0, 24);
   match.hold = {
     index, phase: 'carry', elapsed: 0, duration: CARRY_TIME,
-    escape: 0, needed: escapePresses(defender.health), nextBotTap: 0.24, startLift
+    escape, needed: escapePresses(defender.health), nextBotTap: 0.24, startLift
   };
   for (const fighter of [attacker, defender]) {
     fighter.motion = fighter.attack = fighter.combo = fighter.lean = fighter.rush = null;
@@ -988,7 +992,8 @@ function beginGroundControl(match, index, command) {
   setFacing(attacker, defender);
   if (command.interact) beginCarry(match, index);
   else {
-    match.hold = { index, phase: 'drag', elapsed: 0 };
+    match.hold = { index, phase: 'drag', elapsed: 0,
+      escape: 0, needed: escapePresses(defender.health), nextBotTap: 0.24 };
     attacker.combo = null;
     attacker.facing *= -1;
     defender.facing = attacker.facing;
@@ -1056,25 +1061,14 @@ function updateControlHold(match, commands, dt, attacker, defender) {
   const cpuDefender = !match.twoPlayer && hold.index === 0;
   const command = cpuAttacker ? carryBotCommand(attacker, hold) : commands[hold.index];
   const defense = commands[1 - hold.index];
-  if (dragging) {
-    const previous = match.fighters.map(fighter => fighter.knockdown);
-    updateKnockdowns(match, previous, commands);
-    if (match.end || !defender.knockdown) {
-      match.hold = null;
-      setPose(attacker, 'idle');
-      if (defender.knockdown) setPose(defender, 'down');
-      return;
-    }
-  } else {
-    hold.escape += cpuDefender ? pulse(hold, 0.20) : Number(defense.pin || 0);
-  }
-  if (command.pin || (!dragging && (hold.escape >= hold.needed || hold.elapsed + EPSILON >= hold.duration)) ||
-      (dragging && match.clock === 0)) {
+  hold.escape += cpuDefender ? pulse(hold, 0.20) : Number(defense.pin || 0);
+  const finished = dragging ? match.clock === 0 : hold.elapsed + EPSILON >= hold.duration;
+  if (command.pin || hold.escape >= hold.needed || finished) {
     releaseHold(match);
     return;
   }
   if (dragging && command.interact) {
-    beginCarry(match, hold.index);
+    beginCarry(match, hold.index, hold.escape);
     return;
   }
   if (!dragging && command.throw) {

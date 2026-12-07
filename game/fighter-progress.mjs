@@ -6,7 +6,7 @@ const GAP = 4;
 
 export function getFighterProgress(match, keys) {
   if (match.end) return null;
-  const { pin, fighters, referee, elapsed } = match;
+  const { pin, hold, fighters, referee, elapsed } = match;
   if (pin) {
     const ropeHint = pin.attacker === 1 && canReachRopes(fighters[0]) ? `${keys.ropeBreak} · Grab rope` : '';
     if (fighters[1 - pin.attacker].health === 0) {
@@ -21,6 +21,15 @@ export function getFighterProgress(match, keys) {
       value: Math.ceil(pin.pressure * 100), max: 100, fill: pin.pressure,
       instruction: `Tap ${keys.pin} · ${pin.attacker === 0 ? 'Keep pin' : 'Kick out'}`,
       detail: [ropeHint, canRefereeCount(referee) ? '' : 'No count'].filter(Boolean).join(' · ')
+    };
+  }
+  if (hold?.phase === 'carry' || hold?.phase === 'drag') {
+    const { escape, needed } = hold;
+    return {
+      kind: 'escape', fighter: 1 - hold.index, label: 'Escape progress', role: 'progressbar',
+      value: escape, max: needed, fill: escape / needed,
+      instruction: hold.index === 1 ? `Tap ${keys.pin} · Escape` : '',
+      detail: `${escape}/${needed}`, valueText: `${escape} of ${needed} taps`
     };
   }
   const { knockdown } = fighters[0];

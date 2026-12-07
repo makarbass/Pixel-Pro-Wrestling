@@ -18,7 +18,7 @@ export const FACE_ACTIONS = { A: 'strike', B: 'throw', X: 'jump', Y: 'context' }
 export function contextAction({ pin, hold, referee, fighters }, pinAvailable) {
   const refereePin = referee?.interaction;
   return pin || fighters?.[0]?.knockdown || (hold?.index === 1 && hold.phase === 'clinch') ||
-    hold?.phase === 'carry' || hold?.phase === 'drag' && hold.index === 0 ||
+    hold?.phase === 'carry' || hold?.phase === 'drag' ||
     (refereePin?.index === 0 && refereePin.phase === 'pin') || pinAvailable ? 'pin' : 'guard';
 }
 

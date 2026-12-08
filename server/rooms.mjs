@@ -166,6 +166,10 @@ export function createRooms(now = Date.now) {
           p.pending[key] = Math.min(4, (p.pending[key] || 0) + 1);
         }
       }
+      if (msg.strike === true || msg.strike === 1) {
+        p.pending.strikeX = axis(msg.strikeX ?? msg.x);
+        p.pending.strikeZ = axis(msg.strikeZ ?? msg.z);
+      }
       if (msg.interact === true) {
         p.pending.interactX = axis(msg.interactX ?? msg.x);
         p.pending.interactZ = axis(msg.interactZ ?? msg.z);

@@ -101,7 +101,7 @@ export function createMatch(player = 'booker', opponent = 'taker', { random = Ma
     ropes: Object.fromEntries(EDGES.map((edge) => [edge, { flex: 0, position: 0.5 }])),
     end: null,
     referee: createReferee(),
-    bot: { difficulty: normalizeDifficulty(difficulty), cooldown: 0.30, style: TACTICS[opponent] || 'grapple', random, plan: null, counter: 0,
+    bot: { difficulty: normalizeDifficulty(difficulty), attackWait: 0, cooldown: 0.30, style: TACTICS[opponent] || 'grapple', random, plan: null, counter: 0,
       nextRefereeAttempt: REFEREE_BOT_INTERVAL, refereePlan: null }
   };
 }
@@ -1395,8 +1395,8 @@ function startGuard(match) {
 function pickBotPlan(match) {
   const [player, fighter] = match.fighters;
   const bot = match.bot;
-  const target = player.surface === 'mat' ? matPoint(player.x, player.z) : { x: player.x, z: player.z };
-  const options = [{ name: 'approach', weight: 5, target }];
+  const options = [{ name: 'approach', weight: 5 }];
+  if (fighter.surface === 'floor') options[0].target = { x: player.x, z: player.z };
   if (fighter.surface === 'mat' && !fighter.lean && bot.cooldown < 1) {
     const side = fighter.x < RING.width / 2 ? 'left' : 'right';
     const ropeX = side === 'left' ? 6 : RING.width - 6;
@@ -1411,7 +1411,8 @@ function pickBotPlan(match) {
     if (inRange(fighter, player, 23, 11)) {
       options.push({ name: 'retreat', weight: 2, target: retreatTarget(fighter, player) });
     }
-    if (canTaunt(fighter) && walkDistance(fighter, player) >= 34) {
+    if (canTaunt(fighter) && bot.attackWait + TAUNT_DURATION <= DIFFICULTIES[bot.difficulty].maxAttackWait &&
+        walkDistance(fighter, player) >= 34) {
       options.push({ name: 'taunt', weight: 2 });
     }
   }
@@ -1500,7 +1501,7 @@ function botComboCommand(match, fighter) {
   return fighter.combo.hits === 1 && inRange(fighter, player, 21, 8) ? { strike: true } : {};
 }
 
-function refereeBotInput(match) {
+function refereeBotInput(match, pursuing) {
   const { referee, bot } = match;
   const [player, fighter] = match.fighters;
   const bothOnMat = fighter.surface === 'mat' && player.surface === 'mat';
@@ -1509,6 +1510,10 @@ function refereeBotInput(match) {
     return botAttack(match) || steer(fighter, player, 15, 5);
   }
 
+  if (pursuing) {
+    bot.refereePlan = null;
+    return null;
+  }
   const playerInReach = inRange(fighter, player, STRIKE.reach, STRIKE.depth);
   if (match.elapsed + EPSILON >= bot.nextRefereeAttempt) {
     bot.nextRefereeAttempt = (Math.floor((match.elapsed + EPSILON) / REFEREE_BOT_INTERVAL) + 1) * REFEREE_BOT_INTERVAL;
@@ -1604,12 +1609,22 @@ function botFollowUp(match, fighter, player) {
   }
 }
 
+function updateBotAttackWait(match, dt) {
+  const { bot, fighters } = match;
+  const attack = fighters[1].attack;
+  const interrupted = match.hold || match.pin || fighters.some(f =>
+    f.surface !== 'mat' || f.corner || f.knockdown || f.recover > EPSILON || f.motion?.fromCorner);
+  if (interrupted || (attack?.time === 0 && attack.target !== 'referee')) bot.attackWait = 0;
+  else bot.attackWait += dt;
+}
+
 function botInput(match, dt) {
   const [player, fighter] = match.fighters;
   const bot = match.bot;
   bot.cooldown = Math.max(0, bot.cooldown - dt);
   if (match.outside.elapsed === 0) bot.ringsideGate = undefined;
 
+  const mustApproach = bot.attackWait + EPSILON >= DIFFICULTIES[bot.difficulty].maxAttackWait;
   if (bot.awaitingRebound && !player.rush) bot.awaitingRebound = false;
   if (fighter.attack) return botComboCommand(match, fighter);
   if (fighter.rush?.whipped) return {};
@@ -1642,9 +1657,9 @@ function botInput(match, dt) {
         return bot.random() < 0.5 ? { throw: true } : { strike: true };
       }
     }
-    return {};
+    return mustApproach ? { block: true } : {};
   }
-  if (bot.awaitingRebound && player.rush && canAct(fighter)) {
+  if (!mustApproach && bot.awaitingRebound && player.rush && canAct(fighter)) {
     const run = player.rush;
     const ahead = forwardOf(run, fighter.x - player.x, fighter.z - player.z);
     const reach = run.x ? STRIKE.reach : STRIKE.depth;
@@ -1667,8 +1682,10 @@ function botInput(match, dt) {
     bot.cooldown = 0.83;
     return { ...direction, jump: true, strike: true };
   }
+  // Commit to an approach on the mat until an attack starts or a special situation intervenes.
+  const pursuing = mustApproach || (fighter.surface === 'mat' && player.surface === 'mat' && bot.plan?.name === 'approach');
   if (fighter.health > 0) {
-    const refereeCommand = refereeBotInput(match);
+    const refereeCommand = refereeBotInput(match, pursuing);
     if (refereeCommand) return refereeCommand;
   }
   if (fighter.surface === 'floor' && player.surface === 'floor') bot.ringsideGate = null;
@@ -1703,6 +1720,7 @@ function botInput(match, dt) {
         inRange(fighter, player, STRIKE.reach, STRIKE.depth)) {
       return { strike: true };
     }
+    if (mustApproach && grounded(player) && !player.knockdown) return steer(fighter, player, 18, 6);
     return steer(fighter, retreatTarget(fighter, player));
   }
   if (player.pose === 'perch' && player.corner) {
@@ -1720,6 +1738,7 @@ function botInput(match, dt) {
   const defense = botDefense(match);
   if (defense) return defense;
   if (bot.counter > match.elapsed) return botAttack(match) || {};
+  if (pursuing) return botAttack(match) || steer(fighter, player, 14, 4);
   if (!bot.plan || match.elapsed >= bot.plan.until) {
     if (bot.plan && bot.plan.name !== 'guard') startGuard(match);
     else pickBotPlan(match);
@@ -1750,7 +1769,8 @@ function botInput(match, dt) {
     case 'approach': {
       const attack = botAttack(match);
       if (attack) return attack;
-      const target = fighter.surface === 'floor' ? routeOnFloor(fighter, plan.target) : plan.target;
+      if (fighter.surface === 'mat') return steer(fighter, player, 14, 4);
+      const target = routeOnFloor(fighter, plan.target ?? player);
       const command = steer(fighter, target, 14, 4);
       if (command.x || command.z) return command;
       startGuard(match);
@@ -1989,6 +2009,7 @@ export function stepMatch(match, command = {}, dt = STEP, opponentCommand = {}) 
     match.impacts = match.impacts.filter((impact) => impact.until > match.elapsed + EPSILON);
   }
 
+  if (!match.twoPlayer) updateBotAttackWait(match, dt);
   if (match.pin) {
     updatePin(match, [command, opponentCommand], dt, refereeDt);
   } else if (match.hold) {

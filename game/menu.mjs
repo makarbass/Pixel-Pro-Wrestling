@@ -1,7 +1,18 @@
+import { DIFFICULTIES, normalizeDifficulty } from './difficulty.mjs';
 import { VERSUS_SECONDS } from './room-rules.mjs';
 import { PRESETS, ROSTER } from './roster.mjs';
 import { drawArenaBackdrop } from './render.mjs';
 import { clamp } from './arena.mjs';
+
+const DIFFICULTY_KEY = 'pixel-pro-wrestling.cpu-difficulty';
+
+function readDifficulty() {
+  try {
+    return normalizeDifficulty(window.localStorage.getItem(DIFFICULTY_KEY));
+  } catch {
+    return 'pro';
+  }
+}
 
 const VERSUS_ENTRANCE = 3000;
 const VERSUS_DURATION = VERSUS_SECONDS * 1000;
@@ -88,6 +99,9 @@ export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenCh
   screens.home.querySelector('[data-action="presets"]').disabled = !presets.length;
   get('asset-notice').hidden = presets.length === Object.keys(PRESETS).length;
 
+  let difficulty = readDifficulty();
+  const difficultyState = get('difficulty-state');
+  difficultyState.textContent = DIFFICULTIES[difficulty].label;
   let networkScreen = false;
   let current;
   let highlighted;
@@ -247,7 +261,10 @@ export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenCh
   }
 
   function showVersus(selection, introTime = 0) {
-    matchup = { ...selection };
+    matchup = networkScreen ? { ...selection } : { ...selection, difficulty };
+    const cpu = get('versus-difficulty');
+    cpu.hidden = networkScreen;
+    cpu.textContent = networkScreen ? '' : `CPU: ${DIFFICULTIES[difficulty].label} · `;
     get('versus-arena').textContent = arenas[matchup.arena].name;
     for (const side of ['player', 'opponent']) {
       const id = matchup[side];
@@ -304,6 +321,17 @@ export function createMatchMenu(root, arenas, onStart, reducedMotion, onScreenCh
       case 'online':
         online.open?.();
         break;
+      case 'difficulty': {
+        const levels = Object.keys(DIFFICULTIES);
+        difficulty = levels[(levels.indexOf(difficulty) + 1) % levels.length];
+        difficultyState.textContent = DIFFICULTIES[difficulty].label;
+        try {
+          window.localStorage.setItem(DIFFICULTY_KEY, difficulty);
+        } catch {
+          // The selection still applies for this session.
+        }
+        break;
+      }
       case 'settings':
         show('settings', '[data-action="sound"]');
         break;

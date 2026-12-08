@@ -1,3 +1,4 @@
+import { DIFFICULTIES, normalizeDifficulty } from './difficulty.mjs';
 import {
   RING, FLOOR, EDGES, CORNERS, clamp, matPoint, floorPoint, surfacePoint, nearCorner,
   edgePressed, contactAlong, inward, gatesNear, walkDistance
@@ -53,7 +54,6 @@ const GROUND_JUMP_TIME = 0.55;
 const DIVE_CONTACT_TIME = 0.10;
 const CORNER_CLIMB_TIME = 0.48;
 const BOT_DIVE_DELAY = 0.18;
-const BOT_FOLLOW_UP_DELAY = 0.8;
 const BOT_HOME = {
   rush: { x: 116, z: 29 }, grapple: { x: 121, z: 26 },
   corner: { x: 124, z: 33 }, taunt: { x: 122, z: 23 }
@@ -86,7 +86,7 @@ function wrestler(id, x, facing) {
   };
 }
 
-export function createMatch(player = 'booker', opponent = 'taker', { random = Math.random, twoPlayer = false } = {}) {
+export function createMatch(player = 'booker', opponent = 'taker', { random = Math.random, twoPlayer = false, difficulty = 'pro' } = {}) {
   return {
     fighters: [wrestler(player, 57, 1), wrestler(opponent, 143, -1)],
     twoPlayer,
@@ -101,7 +101,7 @@ export function createMatch(player = 'booker', opponent = 'taker', { random = Ma
     ropes: Object.fromEntries(EDGES.map((edge) => [edge, { flex: 0, position: 0.5 }])),
     end: null,
     referee: createReferee(),
-    bot: { cooldown: 0.30, style: TACTICS[opponent] || 'grapple', random, plan: null, counter: 0,
+    bot: { difficulty: normalizeDifficulty(difficulty), cooldown: 0.30, style: TACTICS[opponent] || 'grapple', random, plan: null, counter: 0,
       nextRefereeAttempt: REFEREE_BOT_INTERVAL, refereePlan: null }
   };
 }
@@ -594,6 +594,21 @@ function advanceWrestler(match, fighter, opponent, command, dt, preference) {
   const x = command.x || 0;
   const z = command.z || 0;
   ageFighter(fighter, dt);
+  if (fighter.rush?.whipped) {
+    if (fighter.motion) {
+      advanceMotion(match, fighter, {}, dt);
+      if (!fighter.motion) {
+        delete fighter.rush.whipped;
+        fighter.rush.axisInput = Math.sign(fighter.rush.x ? x : z);
+      }
+    } else if (fighter.lean) {
+      if (fighter.age + EPSILON >= ROPE_LOAD_TIME) {
+        releaseRope(fighter, {});
+        fighter.rush.whipped = true;
+      }
+    } else advanceRun(fighter, dt);
+    return null;
+  }
   if (fighter.motion?.kind === 'roll') return advanceMotion(match, fighter, command, dt);
   if (command.jump && (x || z) && defenseOptions(fighter, opponent).roll) {
     beginRoll(fighter, x, z);
@@ -1059,11 +1074,19 @@ function updateControlHold(match, commands, dt, attacker, defender) {
   const dragging = hold.phase === 'drag';
   const cpuAttacker = !match.twoPlayer && hold.index === 1;
   const cpuDefender = !match.twoPlayer && hold.index === 0;
-  const command = cpuAttacker ? carryBotCommand(attacker, hold) : commands[hold.index];
+  let command = commands[hold.index];
+  if (cpuAttacker) {
+    if (dragging) {
+      command = canReachRopes(defender) ? steer(attacker, { x: RING.width / 2, z: RING.depth / 2 }) : { pin: true };
+    } else command = carryBotCommand(attacker, hold);
+  }
   const defense = commands[1 - hold.index];
   hold.escape += cpuDefender ? pulse(hold, 0.20) : Number(defense.pin || 0);
   const finished = dragging ? match.clock === 0 : hold.elapsed + EPSILON >= hold.duration;
   if (command.pin || hold.escape >= hold.needed || finished) {
+    if (dragging && cpuAttacker && command.pin && hold.escape < hold.needed && !finished) {
+      defender.knockdown.followUp = { kind: 'pin' };
+    }
     releaseHold(match);
     return;
   }
@@ -1097,6 +1120,48 @@ function carryBotCommand(attacker, hold) {
   return hold.elapsed >= 0.50 ? { throw: true } : {};
 }
 
+export function hasClinchMoves(match, index) {
+  const hold = match.hold;
+  return hold?.phase === 'clinch' && hold.index === index && !hold.contact?.signature && !hold.queued && !hold.move &&
+    match.fighters?.[index]?.surface === 'mat';
+}
+
+function whipDirection(attacker, x = 0, z = 0) {
+  if (Math.abs(z) > Math.abs(x)) return { x: 0, z: Math.sign(z) };
+  return { x: Math.sign(x) || attacker.facing, z: 0 };
+}
+
+function botClinchCommand(match, hold, defender) {
+  if (hold.elapsed + EPSILON < BOT_CLINCH_FINISH) return {};
+  if (hasClinchMoves(match, hold.index)) {
+    const roll = match.bot.random();
+    if (defender.health <= 40 && !canReachRopes(defender) && !refereeHasLeft(match.referee) && roll < 0.45) {
+      return { pin: true };
+    }
+    if (roll >= 0.45 && roll < 0.70) return { strike: true };
+  }
+  return { throw: true };
+}
+
+function finishClinchMove(match, hold, attacker, defender) {
+  match.hold = null;
+  if (hold.move === 'rollUp') {
+    startPin(match, hold.index);
+    return;
+  }
+  const { x, z } = hold.direction;
+  const speed = (x ? RUN_SPEED.x : RUN_SPEED.z) * speedFactor(attacker);
+  defender.rush = { x, z, speed, whipped: true, queued: null, axisInput: 0 };
+  if (x) defender.facing = attacker.facing = x;
+  defender.gait = 'run';
+  setPose(defender, 'walk');
+  setPose(attacker, 'idle');
+  attacker.recover = 0.18;
+  if (!match.twoPlayer && hold.index === 1 && match.bot.difficulty === 'legend') {
+    match.bot.awaitingRebound = true;
+  }
+}
+
 function updateHold(match, commands, dt) {
   const hold = match.hold;
   const attacker = match.fighters[hold.index];
@@ -1118,14 +1183,26 @@ function updateHold(match, commands, dt) {
       releaseHold(match);
       return;
     }
-    if (!hold.contact.signature && !cpuAttacker && commands[hold.index].interact) {
+    const command = cpuAttacker ? botClinchCommand(match, hold, defender) : commands[hold.index];
+    if (!hold.contact.signature && !hold.move && command.interact) {
       beginCarry(match, hold.index);
       return;
     }
-    if (!cpuAttacker && commands[hold.index].throw) hold.queued = true;
-    const finishAt = hold.contact.signature ? SIGNATURE_CLINCH : cpuAttacker ? BOT_CLINCH_FINISH :
-      hold.queued ? CLINCH_WINDUP : Infinity;
+    if (command.throw) hold.queued = true;
+    if (hasClinchMoves(match, hold.index)) {
+      if (command.pin) hold.move = 'rollUp';
+      else if (command.strike) {
+        hold.move = 'whip';
+        hold.direction = whipDirection(attacker, command.strikeX ?? command.x, command.strikeZ ?? command.z);
+      }
+    }
+    const finishAt = hold.contact.signature ? SIGNATURE_CLINCH :
+      hold.queued || hold.move ? CLINCH_WINDUP : Infinity;
     if (hold.elapsed + EPSILON < finishAt) return;
+    if (hold.move) {
+      finishClinchMove(match, hold, attacker, defender);
+      return;
+    }
     hold.phase = 'throw';
     hold.elapsed = 0;
     const signature = SIGNATURES[attacker.id];
@@ -1375,10 +1452,10 @@ function botDefense(match) {
   const blockable = attack && (attack.name === 'strike' || ATTACKS[attack.name]?.activeUntil ||
     (attack.name === 'signature' && !SIGNATURES[player.id].grab));
   if (!blockable ||
-      attack.spent || attack.time < 0.06 || !inRange(fighter, player, 29, 9)) return null;
+      attack.spent || attack.time + EPSILON < DIFFICULTIES[bot.difficulty].reaction || !inRange(fighter, player, 29, 9)) return null;
   if (bot.observedAttack !== attack) {
     bot.observedAttack = attack;
-    bot.defending = bot.random() < (bot.style === 'grapple' ? 0.55 : 0.4);
+    bot.defending = bot.random() < (DIFFICULTIES[bot.difficulty].block + (bot.style === 'grapple' ? 0.15 : 0));
   }
   if (!bot.defending) return null;
   bot.counter = match.elapsed + 0.36;
@@ -1416,7 +1493,7 @@ function botComboCommand(match, fighter) {
   if (!fighter.combo || fighter.attack.checkedFollowUp ||
       attackTimeline(fighter).duration - fighter.attack.time > COMBO_BUFFER) return {};
   fighter.attack.checkedFollowUp = true;
-  if (match.bot.random() > 0.50) return {};
+  if (match.bot.random() > DIFFICULTIES[match.bot.difficulty].combo) return {};
   const player = match.fighters[0];
   if (inRange(fighter, player, 16, 7) &&
       (fighter.combo.hits === 2 || match.bot.style === 'grapple')) return { throw: true };
@@ -1456,6 +1533,10 @@ function refereeBotInput(match) {
 function chooseFollowUp(match, fighter, player) {
   const remaining = player.knockdown.deadline - match.elapsed;
   const options = [];
+  if (match.bot.difficulty === 'legend' && player.health <= 30 && fighter.surface === 'mat' &&
+      !fighter.corner && !refereeHasLeft(match.referee)) {
+    return { kind: canReachRopes(player) ? 'drag' : 'pin' };
+  }
   const vulnerable = player.health === 0 || (player.health <= 30 && !canReachRopes(player));
   if (vulnerable && !refereeHasLeft(match.referee) && canPin(match, 1)) options.push({ kind: 'pin' });
 
@@ -1488,11 +1569,18 @@ function chooseFollowUp(match, fighter, player) {
 
 function botFollowUp(match, fighter, player) {
   const { knockdown } = player;
-  if (match.elapsed - knockdown.startedAt + EPSILON < BOT_FOLLOW_UP_DELAY || match.bot.cooldown > EPSILON) return {};
+  if (match.elapsed - knockdown.startedAt + EPSILON < DIFFICULTIES[match.bot.difficulty].followUp || match.bot.cooldown > EPSILON) return {};
   knockdown.followUp ??= chooseFollowUp(match, fighter, player);
   const plan = knockdown.followUp;
   switch (plan.kind) {
+    case 'drag':
+      if (canControlDown(match, 1)) {
+        knockdown.followUp = { kind: 'wait' };
+        return { throw: true };
+      }
+      return steer(fighter, player, 16, 7);
     case 'pin':
+      if (!canPin(match, 1)) return steer(fighter, player, 16, 7);
       knockdown.followUp = { kind: 'wait' };
       return { pin: true };
     case 'jump':
@@ -1522,14 +1610,16 @@ function botInput(match, dt) {
   bot.cooldown = Math.max(0, bot.cooldown - dt);
   if (match.outside.elapsed === 0) bot.ringsideGate = undefined;
 
+  if (bot.awaitingRebound && !player.rush) bot.awaitingRebound = false;
   if (fighter.attack) return botComboCommand(match, fighter);
+  if (fighter.rush?.whipped) return {};
   if (player.motion?.kind === 'jump' && bot.reactedToJump !== player.motion) {
     const { catchJump, roll } = defenseOptions(fighter, player);
     if (catchJump || roll) {
       bot.reactedToJump = player.motion;
       const reaction = bot.random();
-      if (catchJump && reaction < 0.30) return { throw: true };
-      if (roll && reaction < 0.65) {
+      if (catchJump && reaction < DIFFICULTIES[bot.difficulty].catchDive) return { throw: true };
+      if (roll && reaction < DIFFICULTIES[bot.difficulty].avoidDive) {
         const target = player.motion.to;
         const z = Math.abs(fighter.z - target.z) > 2 ? Math.sign(fighter.z - target.z) : fighter.z < RING.depth / 2 ? 1 : -1;
         return { z, jump: true };
@@ -1551,6 +1641,16 @@ function botInput(match, dt) {
         bot.cooldown = 0.83;
         return bot.random() < 0.5 ? { throw: true } : { strike: true };
       }
+    }
+    return {};
+  }
+  if (bot.awaitingRebound && player.rush && canAct(fighter)) {
+    const run = player.rush;
+    const ahead = forwardOf(run, fighter.x - player.x, fighter.z - player.z);
+    const reach = run.x ? STRIKE.reach : STRIKE.depth;
+    if (!run.whipped && ahead >= 0 && ahead <= reach + run.speed * STRIKE.impact) {
+      bot.awaitingRebound = false;
+      return { strike: true };
     }
     return {};
   }
@@ -1728,7 +1828,10 @@ export function canReachRopes(fighter) {
 }
 
 function beginPin(match, index) {
-  if (!canPin(match, index)) return;
+  if (canPin(match, index)) startPin(match, index);
+}
+
+function startPin(match, index) {
   const attacker = match.fighters[index];
   const defender = match.fighters[1 - index];
   setFacing(attacker, defender);
@@ -1740,6 +1843,7 @@ function beginPin(match, index) {
   defender.combo = null;
   defender.knockdown = null;
   setPose(attacker, 'pin');
+  setPose(defender, 'down');
   match.pinBreak = null;
   const resistance = clamp((defender.health - 20) / 80, 0, 1);
   const botTapInterval = BOT_PIN_TAP_INTERVAL - (index === 0 ? 0.28 * resistance : 0);

@@ -82,6 +82,9 @@
                   <button class="menu-option" id="sound-toggle" type="button" data-action="sound" aria-pressed="true">
                     Sound <span id="sound-state" aria-hidden="true">On</span>
                   </button>
+                  <button class="menu-option" type="button" data-action="difficulty">
+                    CPU difficulty <span id="difficulty-state" aria-live="polite">Pro</span>
+                  </button>
                   <button class="menu-option" id="combat-hints-toggle" type="button" data-action="combat-hints" aria-pressed="true">
                     Combat hints <span id="combat-hints-state" aria-hidden="true">On</span>
                   </button>
@@ -119,7 +122,7 @@
               <div class="match-tiles" id="arena-tiles" data-menu-columns="2"></div>
             </section>
             <section class="versus" data-screen="versus" aria-labelledby="versus-arena" hidden>
-              <h2 id="versus-arena" tabindex="-1" aria-describedby="versus-player-name versus-opponent-name"></h2>
+              <h2 id="versus-arena" tabindex="-1" aria-describedby="versus-player-name versus-opponent-name versus-difficulty"></h2>
               <div class="versus-card">
                 <div class="versus-fighter versus-player">
                   <span class="versus-art" id="versus-player-art"></span>
@@ -131,7 +134,7 @@
                   <p id="versus-opponent-name"></p>
                 </div>
               </div>
-              <p class="versus-count" id="versus-count">Fight in 7</p>
+              <p class="versus-count"><span id="versus-difficulty" hidden></span><span id="versus-count">Fight in 7</span></p>
             </section>
           </div>
           <div class="overlay" id="overlay">
@@ -166,6 +169,7 @@
         </div>
 
         <ul class="gamepad-guide" id="gamepad-guide" aria-label="Button combinations" hidden>
+          <li><kbd>A</kbd> Irish whip · <kbd>Y</kbd> Roll-up during a grapple</li>
           <li><kbd>A + X</kbd> <span id="gamepad-signature">Signature move</span> <span id="gamepad-cooldown"></span></li>
           <li><kbd>B + X</kbd> Corner or ropes</li>
           <li><kbd>B + Y</kbd> Block or grab rope</li>
@@ -185,6 +189,7 @@
             <div><dt>Corner or ring ropes</dt><dd><kbd>E</kbd></dd></div>
             <div><dt>Strike on the mat or in the air</dt><dd><kbd>J</kbd></dd></div>
             <div><dt>Grapple</dt><dd><kbd>K</kbd></dd></div>
+            <div><dt>Irish whip / Roll-up</dt><dd><kbd>J</kbd> / <kbd>Space</kbd> <span>in grapple</span></dd></div>
             <div><dt id="grapple-name">Throw</dt><dd><kbd>K</kbd> <span>again</span></dd></div>
             <div><dt id="signature-name">Signature move</dt><dd><kbd>Shift</kbd><span> + </span><kbd>J</kbd> <span id="signature-cooldown"></span></dd></div>
             <div><dt>Combo</dt><dd><kbd>J → K → K</kbd> <span>/</span> <kbd>J → J → K → K</kbd></dd></div>

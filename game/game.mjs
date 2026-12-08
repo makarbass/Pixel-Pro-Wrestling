@@ -2,7 +2,7 @@ import { createRoomMenu } from './room-menu.mjs';
 import { interpolate, localView } from './online.mjs';
 import {
   availableInteraction, canControlDown, cancelRopePress, canPin, canPinReferee, canReachRopes,
-  createMatch, defenseOptions, STEP, stepMatch
+  createMatch, defenseOptions, hasClinchMoves, STEP, stepMatch
 } from './match.mjs';
 import { ArtLoadError, loadArt } from './assets.mjs';
 import { createRenderer } from './render.mjs';
@@ -104,6 +104,7 @@ let controlScheme = gamepadLayout.matches ? 'gamepad' : 'keyboard';
 let gamepadGuard = false;
 let gamepadInteract = false;
 let interactDirection;
+let strikeDirection;
 let interactCancelled = false;
 let overlayChoice;
 
@@ -123,6 +124,7 @@ const gamepad = createGamepad(gamepadRoot, {
 
 function bufferAction(buffer, action) {
   if (action === 'interact') interactDirection = movementInput();
+  if (action === 'strike') strikeDirection = movementInput();
   buffer.set(action, (buffer.get(action) || 0) + 1);
   if (onlineFight && mode === 'fight') sendOnlineInput();
 }
@@ -298,6 +300,7 @@ function updateCall(refereeMessage) {
   const refereeAction = referee.interaction;
   const refereePinning = refereeAction?.index === 0 && refereeAction.phase === 'pin';
   const { catchJump, roll } = hold || pin || refereeAction?.index === 0 ? {} : defenseOptions(player, opponent);
+  const clinchMoves = hasClinchMoves(match, 0);
   const canLift = canControlDown(match, 0);
   const canDrag = canLift && player.surface === 'mat';
   const controlHold = hold?.phase === 'carry' || hold?.phase === 'drag';
@@ -310,7 +313,8 @@ function updateCall(refereeMessage) {
     if (knockdown && !pin && !controlHold) yLabel = 'Get up';
     if (controlling) yLabel = 'Release';
     if (pin && match.fighters[1 - pin.attacker].health === 0) yLabel = '';
-    gamepad.setLabel('Y', yLabel);
+    gamepad.setLabel('Y', clinchMoves ? 'Roll-up' : yLabel);
+    gamepad.setLabel('A', clinchMoves ? 'Irish whip' : 'Strike');
     const clinch = hold || refereeAction;
     let bLabel = 'Grapple';
     if (player.rush) bLabel = 'Clothesline';
@@ -329,7 +333,9 @@ function updateCall(refereeMessage) {
   let hint = '';
   const action = availableInteraction(player);
   const interaction = action?.name;
-  if (roll || catchJump) {
+  if (player.rush?.whipped) {
+    hint = 'Irish whip · Block or attack after the rebound';
+  } else if (roll || catchJump) {
     hint = [roll && `Direction + ${keys.jump} — Roll`, catchJump && `${keys.throw} — Catch`].filter(Boolean).join(' · ');
   } else if (player.rush) {
     hint = `${keys.strike} — Body press · ${keys.throw} — Clothesline · ${keys.jump} — Jump`;
@@ -340,6 +346,7 @@ function updateCall(refereeMessage) {
       hint = `Move — Drag · ${keys.interact} — Lift · ${keys.pin} — Release`;
     } else if (hold.phase === 'clinch') {
       if (hold.index === 1) hint = `${keys.pin} — Escape ${hold.escape}/${hold.needed}`;
+      else if (clinchMoves) hint = `${keys.strike} — Irish whip · ${keys.pin} — Roll-up · ${keys.throw} — Throw · ${keys.interact} — Lift`;
       else if (!hold.contact.signature) hint = `${keys.throw} — Throw · ${keys.interact} — Lift`;
     }
   } else if (refereeAction) {
@@ -450,6 +457,8 @@ function input() {
     block: held.has('KeyL') || (!match.pin && (gamepadGuard || gamepadBuffer.has('block'))),
     ropeBreak: Boolean(count('ropeBreak')),
     strike: Boolean(count('strike')),
+    strikeX: strikeDirection?.x,
+    strikeZ: strikeDirection?.z,
     signature: Boolean(count('signature')),
     throw: count('throw'),
     jump,
@@ -464,6 +473,7 @@ function input() {
   buffered.clear();
   gamepadBuffer.clear();
   interactCancelled = false;
+  strikeDirection = undefined;
   interactDirection = undefined;
   return command;
 }
@@ -597,11 +607,12 @@ function tick(now) {
       else if (match.hold.contact.signature && (match.hold.index === 0 || !combatHints)) describe('Signature grapple.');
       else if (!combatHints) describe('Grapple.');
       else if (match.hold.index === 1) describe(`Grapple. Tap ${keys.pin} ${match.hold.needed} times to escape.`);
+      else if (hasClinchMoves(match, 0)) describe(`Grapple. ${keys.strike} for Irish whip, ${keys.pin} for roll-up, ${keys.throw} to throw or ${keys.interact} to lift.`);
       else describe(`Grapple. Press ${keys.throw} to throw.`);
     } else if (match.hold?.phase === 'throw' && previousHoldPhase === 'clinch') {
       describe('Throw.');
     } else if (previousHoldPhase === 'clinch' && !match.hold) {
-      describe('Grapple released.');
+      describe(match.fighters.some(f => f.rush?.whipped) ? 'Irish whip.' : 'Grapple released.');
     } else {
       const taunt = match.fighters.find((fighter, index) => fighter.pose === 'taunt' && previousPoses[index] !== 'taunt');
       if (taunt) describe(`${ROSTER[taunt.id]} taunts.`);
@@ -629,7 +640,7 @@ function startFight(chosen = selection) {
   stopClock();
   selection = chosen;
   setMatchPresentation();
-  match = createMatch(selection.player, selection.opponent);
+  match = createMatch(selection.player, selection.opponent, { difficulty: selection.difficulty });
   resultDisplayTime = 0;
   setMode('fight');
   describe('Match started.');

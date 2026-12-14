@@ -29,6 +29,7 @@ function clearInput(p) {
 function resetRoomInput(room) {
   for (const player of room.players) if (player) clearInput(player);
   room.match?.fighters.forEach(cancelRopePress);
+  room.resetMovement = true;
 }
 
 function active(room) {
@@ -46,7 +47,7 @@ export function createRooms(now = Date.now) {
   const seats = new Map();
 
   function state(room) {
-    return { type: 'room', id: room.id, round: room.round, setup: room.setup, phase: room.phase, arena: room.arena,
+    return { type: 'room', id: room.id, reserveReferee: room.reserveReferee, round: room.round, setup: room.setup, phase: room.phase, arena: room.arena,
       remaining: room.stageTicks * STEP, available: room.available, result: room.match?.end ?? null,
       players: room.players.map(p => p && ({ fighter: p.fighter, ready: p.ready, online: !!p.peer, paused: p.paused })) };
   }
@@ -106,7 +107,7 @@ export function createRooms(now = Date.now) {
     if (!supported) return reject('Game assets unavailable. Reload the game.');
     if (msg.type === 'create') {
       if (rooms.size >= 128) return reject('All rooms are busy. Try again later.');
-      const room = { id: token(), round: 0, setup: 0, players: [member(peer, supported), null], phase: 'waiting', stageTicks: 0,
+      const room = { id: token(), reserveReferee: msg.reserveReferee === true, round: 0, setup: 0, players: [member(peer, supported), null], phase: 'waiting', stageTicks: 0,
         arena: null, available: supported, match: null, ticks: 0 };
       rooms.set(room.id, room);
       return attach(room, 0, peer);
@@ -245,7 +246,7 @@ export function createRooms(now = Date.now) {
           if (room.phase === 'joined') room.phase = 'fighters';
           else {
             const [a, b] = room.players;
-            room.match = createMatch(a.fighter, b.fighter, { twoPlayer: true });
+            room.match = createMatch(a.fighter, b.fighter, { twoPlayer: true, reserveReferee: room.reserveReferee });
             room.phase = 'fight';
             room.players.forEach(clearInput);
           }
@@ -256,6 +257,13 @@ export function createRooms(now = Date.now) {
       }
       if (!active(room)) continue;
       const [a,b] = room.players.map(consume);
+      if (room.resetMovement) {
+        for (const f of room.match.fighters) {
+          f.vx = f.vz = f.braking = f.parry = 0;
+          f.blockHeld = false;
+        }
+        room.resetMovement = false;
+      }
       stepMatch(room.match, a, STEP, b);
       room.ticks++;
       if (room.match.end) {

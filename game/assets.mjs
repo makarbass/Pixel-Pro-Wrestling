@@ -7,7 +7,7 @@ const fighterPoses = [
   'rise', 'pin', 'lean', 'rebound', 'jump', 'dive', 'land', 'climb', 'perch', 'descend',
   'fall', 'exit', 'enter', 'taunt', 'signature', 'catch', 'roll', 'rollDown',
   'carry', 'carried', 'drag', 'dragged', 'toss', 'grappling', 'caughtVertical', 'caughtLow',
-  'caughtSide', 'caughtPress', 'caughtShoulder', 'caughtBody', 'caughtOverhead', 'caughtHip'
+  'elbows', 'crawl', 'matCover', 'hook', 'hooked', 'caughtSide', 'caughtPress', 'caughtShoulder', 'caughtBody', 'caughtOverhead', 'caughtHip'
 ];
 const refereePoses = ['idle', 'walk', 'ready', 'slap', 'count', 'finish'];
 
@@ -108,6 +108,8 @@ export async function loadArt({ fresh = false } = {}) {
     loadAvailable(Object.keys(arenas), id => loadArena(id, arenas[id], image)),
     loadAvailable(Object.keys(ROSTER), async id => {
       checkClips(clips, id, fighterPoses, atlas);
+      if (id === 'taker') checkClips(clips, id, ['sitUp'], atlas);
+      if (id === 'yokozuna') checkClips(clips, id, ['cornerDrop'], atlas);
       const portrait = await image(`${id}-avatar.png`).catch(() => image(`${id}-profile.png`));
       return portrait.src;
     })

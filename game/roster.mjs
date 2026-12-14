@@ -48,3 +48,15 @@ export const SIGNATURES = {
   ddp: { label: 'Falling grapple', impact: 0.22, duration: 0.65, reach: 17, depth: 8, grab: 'side', damage: 24 },
   savage: { label: 'Diving elbow drop', impact: 0.34, duration: 0.88, reach: 24, depth: 9, travel: 10, lift: 17, damage: 22, fall: true }
 };
+
+// Relative arcade ratings. Mass affects momentum and load, not the damage of a standing punch.
+export const RATINGS = {
+  warrior:  { mass: 115, strength: 95,  speed: 95, agility: 80 },
+  honky:    { mass: 95,  strength: 65,  speed: 85, agility: 80 },
+  bret:     { mass: 90,  strength: 75,  speed: 95, agility: 100 },
+  yokozuna: { mass: 180, strength: 100, speed: 55, agility: 40 },
+  ddp:      { mass: 100, strength: 80,  speed: 85, agility: 85 },
+  savage:   { mass: 95,  strength: 80,  speed: 90, agility: 95 },
+  booker:   { mass: 105, strength: 85,  speed: 95, agility: 95 },
+  taker:    { mass: 135, strength: 100, speed: 75, agility: 65 }
+};

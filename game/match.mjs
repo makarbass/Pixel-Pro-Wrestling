@@ -1,3 +1,5 @@
+import { WALK, RUN_SPEED, stats, pace as speedFactor, inertia, load, ropeStretch, walk, impetus, vibrate,
+  recoil, advanceRecoil, crawl } from './physics.mjs';
 import { DIFFICULTIES, normalizeDifficulty } from './difficulty.mjs';
 import {
   RING, FLOOR, EDGES, CORNERS, clamp, matPoint, floorPoint, surfacePoint, nearCorner,
@@ -19,7 +21,6 @@ const GRAVITY = 340;
 const PERCH_DELAY = 1.25;
 const ROPE_LOAD_TIME = 0.25;
 const ROPE_TAP_TIME = 0.18;
-const RUN_SPEED = { x: 162, z: 84 };
 const TAUNT_DURATION = 0.75;
 const TAUNT_COOLDOWN = 3.5;
 const SIGNATURE_COOLDOWN = 5;
@@ -58,7 +59,6 @@ const BOT_HOME = {
   rush: { x: 116, z: 29 }, grapple: { x: 121, z: 26 },
   corner: { x: 124, z: 33 }, taunt: { x: 122, z: 23 }
 };
-const WALK = { x: 68, z: 43 };
 const STRIKE = { duration: 0.38, impact: 0.14, reach: 23, depth: 9, damage: 10 };
 const ATTACKS = {
   strike: STRIKE,
@@ -80,13 +80,14 @@ function impactDamage(base, power = 1) {
 function wrestler(id, x, facing) {
   return {
     id, x, z: RING.depth / 2, facing, height: RING.height, surface: 'mat',
-    health: 100, pose: 'idle', age: 0, attack: null, recover: 0, knockdown: null,
+    health: 100, momentum: 0, vx: 0, vz: 0, braking: 0, recoil: null, hanging: 0,
+    sitUpUsed: false, pose: 'idle', age: 0, attack: null, recover: 0, knockdown: null,
     motion: null, corner: null, lean: null, ropePress: null, leanTime: 0, rush: null, tauntCooldown: 0,
     signatureCooldown: 0, weakStrikeCooldown: 0, combo: null, strideDistance: 0, gait: 'walk'
   };
 }
 
-export function createMatch(player = 'booker', opponent = 'taker', { random = Math.random, twoPlayer = false, difficulty = 'pro' } = {}) {
+export function createMatch(player = 'booker', opponent = 'taker', { random = Math.random, twoPlayer = false, reserveReferee = false, difficulty = 'pro' } = {}) {
   return {
     fighters: [wrestler(player, 57, 1), wrestler(opponent, 143, -1)],
     twoPlayer,
@@ -100,13 +101,17 @@ export function createMatch(player = 'booker', opponent = 'taker', { random = Ma
     outside: { elapsed: 0, paused: 0, count: 0 },
     ropes: Object.fromEntries(EDGES.map((edge) => [edge, { flex: 0, position: 0.5 }])),
     end: null,
-    referee: createReferee(),
+    referee: createReferee(reserveReferee),
     bot: { difficulty: normalizeDifficulty(difficulty), attackWait: 0, cooldown: 0.30, style: TACTICS[opponent] || 'grapple', random, plan: null, counter: 0,
       nextRefereeAttempt: REFEREE_BOT_INTERVAL, refereePlan: null }
   };
 }
 
 function setPose(fighter, pose) {
+  if (pose !== 'walk') fighter.vx = fighter.vz = fighter.braking = 0;
+  if (pose !== 'lean') fighter.hanging = 0;
+  if (pose !== 'rise') fighter.sittingUp = false;
+  if (!['hit', 'down'].includes(pose)) fighter.recoil = null;
   if (fighter.pose !== pose) {
     fighter.pose = pose;
     fighter.age = 0;
@@ -130,7 +135,7 @@ function knockDown(match, fighter) {
 function startRise(fighter) {
   fighter.knockdown = null;
   if (fighter.motion?.kind === 'roll') fighter.motion = null;
-  fighter.recover = RISE_TIME;
+  fighter.recover = RISE_TIME + inertia(fighter) * 0.14;
   setPose(fighter, 'rise');
 }
 
@@ -149,13 +154,15 @@ function grounded(fighter) {
 }
 
 function canAct(fighter) {
-  return grounded(fighter) && !fighter.motion && !fighter.attack && !fighter.rush &&
+  return !fighter.hanging && grounded(fighter) && !fighter.motion && !fighter.attack && !fighter.rush &&
     fighter.recover === 0 && fighter.pose !== 'taunt' && fighter.pose !== 'down' &&
     fighter.pose !== 'clinch' && fighter.pose !== 'held' &&
     fighter.pose !== 'grappling' && !fighter.pose.startsWith('caught');
 }
 
-const speedFactor = (fighter) => fighter.health === 0 ? 0.30 : 0.62 + 0.38 * fighter.health / 100;
+function momentum(fighter, points) {
+  fighter.momentum = clamp(fighter.momentum + points, 0, 100);
+}
 const powerFactor = (fighter) => 0.55 + 0.45 * fighter.health / 100;
 export function attackTimeline(fighter) {
   if (!fighter.attack) return null;
@@ -242,15 +249,16 @@ function interact(fighter, action) {
   }
 }
 
-function cornerLanding(corner, x, z) {
+function cornerLanding(corner, x, z, fighter) {
   const normal = inward(corner.side).x;
   if (!x && !z) {
     x = normal;
     z = corner.z === 0 ? 1 : -1;
   }
   const length = Math.max(1, Math.hypot(x, z));
-  const landingX = corner.x + x * 61 / length;
-  const landingZ = corner.z + z * 30 / length;
+  const reach = fighter?.id === 'savage' ? 1.28 : fighter?.id === 'yokozuna' ? 0.68 : 1;
+  const landingX = corner.x + x * 61 * reach / length;
+  const landingZ = corner.z + z * 30 * reach / length;
   if (x === -normal) {
     const side = normal === 1 ? -FLOOR.side : RING.width + FLOOR.side;
     return { target: floorPoint(landingX, landingZ, { x: side, z: FLOOR.back }), surface: 'floor', duration: 0.88 };
@@ -264,7 +272,7 @@ function cornerLanding(corner, x, z) {
 
 function groundJumpTarget(fighter, x, z) {
   const length = Math.max(1, Math.hypot(x, z));
-  const distance = GROUND_JUMP_TIME * speedFactor(fighter) / length;
+  const distance = GROUND_JUMP_TIME * speedFactor(fighter) * Math.sqrt(105 / stats(fighter).mass) / length;
   return surfacePoint(fighter, fighter.x + x * WALK.x * distance, fighter.z + z * WALK.z * distance);
 }
 
@@ -272,7 +280,7 @@ function beginJump(fighter, command) {
   const x = command.x || 0;
   const z = command.z || 0;
   const corner = fighter.corner;
-  const { target, surface, duration } = corner ? cornerLanding(corner, x, z) : {
+  const { target, surface, duration } = corner ? cornerLanding(corner, x, z, fighter) : {
     target: groundJumpTarget(fighter, x, z), surface: fighter.surface, duration: GROUND_JUMP_TIME
   };
   if (target.x !== fighter.x) fighter.facing = Math.sign(target.x - fighter.x);
@@ -318,7 +326,8 @@ export function defenseOptions(fighter, opponent) {
   const catchJump = fighter.health > 0 && !fighter.lean && canAct(fighter) && incomingJump(fighter, opponent, true);
   const roll = (fighter.knockdown ? !fighter.knockdown.rolled && !fighter.motion :
     !fighter.corner && !fighter.attack && !fighter.motion && fighter.recover === 0 && fighter.pose !== 'taunt') &&
-    incomingJump(fighter, opponent);
+    (incomingJump(fighter, opponent) || Boolean(fighter.knockdown && fighter.surface === 'mat' &&
+      opponent.pose === 'perch' && inRange(fighter, opponent, 82, 40)));
   return { catchJump, roll };
 }
 
@@ -355,6 +364,7 @@ function advanceMotion(match, fighter, command, dt) {
   const heightProgress = kind === 'fall' ? progress * progress : progress;
   fighter.height = kind === 'jump' ? jumpHeight(motion, motion.elapsed) :
     from.height + (to.height - from.height) * heightProgress;
+  if (kind === 'fall' && to.surface === 'floor') fighter.height += 16 * Math.sin(Math.PI * progress);
   const landed = progress >= 1 - EPSILON;
   const jump = kind === 'jump' ? { motion, previousHeight, landed } : null;
   if (!landed) return jump;
@@ -379,8 +389,11 @@ function advanceMotion(match, fighter, command, dt) {
     } else if (kind === 'roll') {
       setPose(fighter, fighter.knockdown ? 'down' : 'idle');
     } else if (kind === 'fall') {
+      addImpact(match, fighter, { facing: fighter.facing, atMat: true });
+      vibrate(match, fighter);
       fighter.health = Math.max(0, fighter.health - (motion.damage ?? impactDamage(10)));
       knockDown(match, fighter);
+      recoil(fighter, { x: 4 * fighter.facing, z: 0 }, 1, true, 4);
     } else {
       setPose(fighter, 'idle');
     }
@@ -448,39 +461,47 @@ function releaseRope(fighter, command) {
   const edge = fighter.lean;
   const direction = inward(edge);
   const compression = Math.min(1, 0.34 + fighter.age / ROPE_LOAD_TIME);
+  const rebounds = (fighter.rush?.rebounds || 0) + 1;
+  const boost = Math.min(0.20, (rebounds - 1) * (fighter.id === 'warrior' ? 0.12 : 0.08));
+  const drift = (direction.x ? command.z : command.x) || 0;
   const force = compression * speedFactor(fighter);
   const target = matPoint(fighter.x + direction.x * 16 * force, fighter.z + direction.z * 10 * force);
   const queued = fighter.rush?.queued || runningMove(command);
-  const flex = Math.min(1, fighter.age * 5.6);
+  const flex = Math.min(1, fighter.age * 5.6) * ropeStretch(fighter);
   const rebound = beginMotion(fighter, 'rebound', target, 'mat', RING.height, 0.12);
   rebound.edge = edge;
   rebound.flex = flex;
-  fighter.rush = { ...direction, compression, queued,
-    speed: (direction.x ? RUN_SPEED.x : RUN_SPEED.z) * (.66 + .34 * compression) * speedFactor(fighter),
+  fighter.rush = { ...direction, compression, queued, rebounds, drift, boost, ramp: 0.12,
+    speed: (direction.x ? RUN_SPEED.x : RUN_SPEED.z) * (.66 + .34 * compression) * speedFactor(fighter) * (1 + boost),
     axisInput: Math.sign(direction.x ? command.x || 0 : command.z || 0) };
 }
 
 function beginRunningMove(fighter) {
-  const { x, z, speed, queued } = fighter.rush;
+  const { x, z, speed, queued, boost = 0, parried } = fighter.rush;
   fighter.rush.queued = null;
   if (queued === 'jump') {
     const travel = speed * GROUND_JUMP_TIME;
     const target = matPoint(fighter.x + x * travel, fighter.z + z * travel);
     const jump = beginMotion(fighter, 'jump', target, 'mat', RING.height, GROUND_JUMP_TIME);
     jump.running = true;
+    jump.boost = boost;
     jump.strike = true;
     setPose(fighter, 'dive');
     return;
   }
-  fighter.attack = { name: queued, x, z, speed, time: 0, spent: false };
+  fighter.attack = { name: queued, x, z, speed, boost, parried, time: 0, spent: false };
   if (queued === 'bodyPress') fighter.rush = null;
   setPose(fighter, queued === 'bodyPress' ? 'dive' : 'strike');
 }
 
 function advanceRun(fighter, dt) {
   const rush = fighter.rush;
-  const x = fighter.x + rush.x * rush.speed * dt;
-  const z = fighter.z + rush.z * rush.speed * dt;
+  const acceleration = 0.15 + inertia(fighter) * 0.15;
+  rush.ramp = Math.min(acceleration, (rush.ramp || 0) + dt);
+  const travel = rush.speed * dt * (0.65 + 0.35 * rush.ramp / acceleration);
+  const drift = (rush.drift || 0) * travel;
+  const x = fighter.x + rush.x * travel + (rush.z ? drift * 0.4 : 0);
+  const z = fighter.z + rush.z * travel + (rush.x ? drift * 0.12 : 0);
   const point = matPoint(x, z);
   Object.assign(fighter, point);
   const edge = edgePressed(x, z, point);
@@ -517,6 +538,7 @@ function advanceRunningAttack(fighter, opponent, dt) {
 
 function ageFighter(fighter, dt) {
   fighter.age += dt;
+  fighter.parry = Math.max(0, (fighter.parry || 0) - dt);
   fighter.tauntCooldown = Math.max(0, fighter.tauntCooldown - dt);
   fighter.signatureCooldown = Math.max(0, fighter.signatureCooldown - dt);
   fighter.weakStrikeCooldown = Math.max(0, fighter.weakStrikeCooldown - dt);
@@ -536,7 +558,8 @@ function groundTarget(fighter, opponent, referee, move, preference) {
   if (preference === 'opponent' || !canHitReferee(referee) || fighter.surface !== referee.surface ||
       !inRange(fighter, referee, move.reach, move.depth)) return opponent;
   if (preference === 'referee') return referee;
-  const opponentAvailable = grounded(opponent) && fighter.surface === opponent.surface && opponent.pose !== 'down' &&
+  const splash = move === SIGNATURES[fighter.id] && ['warrior','savage','yokozuna'].includes(fighter.id);
+  const opponentAvailable = grounded(opponent) && fighter.surface === opponent.surface && (splash || opponent.pose !== 'down') &&
     (opponent.recover <= EPSILON || fighter.combo && opponent.pose === 'hit' && opponent.recover < move.impact) &&
     inRange(fighter, opponent, move.reach, move.depth);
   return !opponentAvailable || walkDistance(fighter, referee) < walkDistance(fighter, opponent) ? referee : opponent;
@@ -594,6 +617,12 @@ function advanceWrestler(match, fighter, opponent, command, dt, preference) {
   const x = command.x || 0;
   const z = command.z || 0;
   ageFighter(fighter, dt);
+  advanceRecoil(fighter, dt);
+  if (fighter.hanging) {
+    fighter.hanging = Math.max(0, fighter.hanging - dt);
+    if (!fighter.hanging) fighter.lean = null;
+    return null;
+  }
   if (fighter.rush?.whipped) {
     if (fighter.motion) {
       advanceMotion(match, fighter, {}, dt);
@@ -614,7 +643,10 @@ function advanceWrestler(match, fighter, opponent, command, dt, preference) {
     beginRoll(fighter, x, z);
     return null;
   }
-  if (fighter.knockdown) return null;
+  if (fighter.knockdown) {
+    crawl(fighter, x, z, dt);
+    return null;
+  }
   if (command.throw && defenseOptions(fighter, opponent).catchJump) {
     setFacing(fighter, opponent);
     setPose(fighter, 'catch');
@@ -631,7 +663,12 @@ function advanceWrestler(match, fighter, opponent, command, dt, preference) {
       if (fighter.motion?.kind === 'rebound') fighter.motion = null;
       if (fighter.attack?.name === 'clothesline') fighter.attack = null;
       setPose(fighter, 'idle');
-      if (braking) return null;
+      if (braking) {
+        fighter.vx = rush.x * rush.speed / WALK.x;
+        fighter.vz = rush.z * rush.speed / WALK.z;
+        fighter.braking = (0.12 + inertia(fighter) * 0.13) / 2.4;
+        return null;
+      }
     } else if (!fighter.attack) {
       rush.queued ||= runningMove(command);
     }
@@ -643,6 +680,8 @@ function advanceWrestler(match, fighter, opponent, command, dt, preference) {
   }
   if (fighter.pose === 'taunt') {
     if (fighter.age + EPSILON < TAUNT_DURATION) return null;
+    momentum(fighter, 10);
+    if (fighter.id === 'honky') fighter.health = Math.min(100, fighter.health + 6);
     setPose(fighter, 'idle');
   }
   if (fighter.recover > 0) {
@@ -702,7 +741,8 @@ function advanceWrestler(match, fighter, opponent, command, dt, preference) {
     fighter.combo = null;
     fighter.rush = null;
     fighter.signatureCooldown = SIGNATURE_COOLDOWN;
-    fighter.attack = { name: 'signature', time: 0, spent: false };
+    fighter.attack = { name: 'signature', time: 0, spent: false, finisher: fighter.momentum === 100 };
+    if (fighter.attack.finisher) fighter.momentum = 0;
     if (target === referee) fighter.attack.target = 'referee';
     setPose(fighter, 'signature');
     return null;
@@ -728,6 +768,11 @@ function advanceWrestler(match, fighter, opponent, command, dt, preference) {
     }
   }
   if (!exhausted && command.block) {
+    const run = opponent.rush || (opponent.attack?.speed && opponent.attack);
+    if ((command.ropeBreak || command.botCounter) && run && !run.parried) {
+      fighter.parry = 0.18;
+      run.parried = true;
+    }
     setPose(fighter, 'block');
     return null;
   }
@@ -739,10 +784,7 @@ function advanceWrestler(match, fighter, opponent, command, dt, preference) {
     return null;
   }
 
-  const length = Math.max(1, Math.hypot(x, z));
-  const speed = speedFactor(fighter);
-  const nextX = fighter.x + x / length * WALK.x * dt * speed;
-  const nextZ = fighter.z + z / length * WALK.z * dt * speed;
+  const { x: nextX, z: nextZ } = walk(fighter, x, z, dt);
   const point = surfacePoint(fighter, nextX, nextZ);
   const edge = !exhausted && fighter.surface === 'mat' && edgePressed(nextX, nextZ, point);
   const movementX = point.x - fighter.x;
@@ -764,7 +806,8 @@ function jumpContactWith(fighter, opponent, jump) {
   const overlap = sameSurface && opponent.motion?.kind !== 'roll' && inRange(fighter, opponent, 23, 10);
   if (motion.running) {
     if (landed && overlap && opponent.pose !== 'block') {
-      return { damage: 10, facing: fighter.facing, fall: true, aerial: true, atMat: true };
+      return { damage: 10 * (1 + motion.boost), facing: fighter.facing, fall: true, aerial: true, atMat: true,
+          running: true, diving: true };
     }
     return null;
   }
@@ -773,7 +816,8 @@ function jumpContactWith(fighter, opponent, jump) {
     const overTarget = isOverSurface(fighter.x, fighter.z, opponent.surface);
     if (overlap && overTarget && fighter.height < previousHeight &&
         fighter.height <= top && previousHeight >= opponent.height) {
-      return { damage: 20, fall: true, facing: fighter.facing, atMat: true, aerial: true };
+      return { damage: fighter.id === 'yokozuna' ? 26 : 20,
+          fall: true, facing: fighter.facing, atMat: true, aerial: true, diving: true, cornerDive: true };
     }
   } else if (landed && motion.strike && overlap && opponent.pose !== 'block') {
     return { damage: 10, fall: false, facing: fighter.facing, aerial: true };
@@ -781,16 +825,27 @@ function jumpContactWith(fighter, opponent, jump) {
   return null;
 }
 
-function jumpContact(fighter, opponent, referee, jump) {
+function jumpContact(match, fighter, opponent, referee, jump) {
   const { motion, landed } = jump;
   if (motion.hit) return null;
   const opponentHit = jumpContactWith(fighter, opponent, jump);
   const refereeHit = !motion.running && !opponentHit && canHitReferee(referee) && jumpContactWith(fighter, referee, jump);
   if (opponentHit || refereeHit) {
     motion.hit = true;
+    motion.hitOpponent = Boolean(opponentHit);
+    if (opponentHit && motion.running && !opponent.knockdown) {
+      fighter.proneUntil = match.elapsed + 0.36;
+      fighter.recover = 0.52;
+      setPose(fighter, 'land');
+    }
     return opponentHit || { ...refereeHit, referee: true, heavy: motion.fromCorner };
   }
-  if (landed && motion.fromCorner) fighter.recover = 0.54;
+  if (landed && motion.fromCorner) {
+    const cost = fighter.id === 'yokozuna' ? 10 : fighter.id === 'savage' ? 8 : 5;
+    momentum(fighter, -10);
+    receiveAttack(match, fighter, { damage: cost, fall: true, atMat: true, power: 1,
+      facing: fighter.facing, push: { x: 6 * fighter.facing, z: 0 }, miss: true });
+  }
   return null;
 }
 
@@ -801,27 +856,41 @@ function groundContactWith(fighter, opponent, move, againstReferee = false) {
       ? { corner: opponent.corner, damage: 10, facing: fighter.facing }
       : null;
   }
-  if (!grounded(opponent) || fighter.surface !== opponent.surface || opponent.knockdown || opponent.pose === 'down' || opponent.recover > EPSILON && opponent.pose !== 'catch' ||
+  const splash = !againstReferee && opponent.knockdown && opponent.motion?.kind !== 'roll' &&
+    (attack.name === 'bodyPress' || attack.name === 'signature' && ['warrior','savage','yokozuna'].includes(fighter.id));
+  if (!grounded(opponent) || fighter.surface !== opponent.surface || (!splash && (opponent.knockdown || opponent.pose === 'down')) || opponent.recover > EPSILON && opponent.pose !== 'catch' ||
       !inRange(fighter, opponent, move.reach, move.depth)) return null;
   if (move.activeUntil) {
     if (forwardOf(attack, opponent.x - fighter.x, opponent.z - fighter.z) < -3) return null;
-    if (opponent.pose === 'block') return { blocked: true };
-    return { damage: move.damage, fall: true, facing: fighter.facing,
-      push: { x: attack.x * 8, z: attack.z * 8 } };
+    if (opponent.pose === 'block' && (!opponent.parry || opponent.health <= 0)) return { blocked: true };
+    const kick = fighter.id === 'booker' && attack.name === 'clothesline';
+    const distance = (kick ? 11 : 8) * (1 + (attack.boost || 0));
+    return { damage: move.damage * (1 + (attack.boost || 0)), fall: true, facing: fighter.facing,
+      push: { x: attack.x * distance, z: attack.z * distance }, running: true,
+      diving: attack.name === 'bodyPress', aerial: Boolean(splash) };
   }
   if (attack.name === 'strike' && opponent.pose === 'block') return null;
   if ((opponent.x - fighter.x) * fighter.facing < -3) return null;
   if (attack.name === 'signature') {
+    if (!againstReferee && attack.reversed && canAct(opponent) && opponent.health) return { reversed: true };
     if (opponent.pose === 'block' && !move.grab) return null;
-    return { damage: move.damage, grab: move.grab, signature: Boolean(move.grab), fall: move.fall, facing: fighter.facing,
+    return { damage: move.damage * (attack.finisher ? 1.5 : 1), grab: move.grab, signature: true,
+      finisher: attack.finisher, aerial: Boolean(splash), fall: move.fall, facing: fighter.facing,
       push: { x: fighter.facing * (move.fall ? 11 : 6), z: 0 } };
+  }
+  if (!againstReferee && opponent.rush && !opponent.lean && !opponent.motion && !fighter.rush &&
+      forwardOf(opponent.rush, fighter.x - opponent.x, fighter.z - opponent.z) >= 0) {
+    if (attack.name === 'strike') return { damage: 18 + 4 * (opponent.rush.boost || 0),
+      fall: true, facing: fighter.facing, counter: true };
+    if (attack.name === 'throw') return { damage: 22, facing: fighter.facing,
+      grab: GRAPPLES[fighter.id].style, queued: true, counter: true };
   }
   const hits = attack.hits || 0;
   if (attack.name === 'strike' && !againstReferee && fighter.health > 0) {
     fighter.combo = { hits: hits + 1, remaining: COMBO_WINDOW, queued: null };
   }
   const bonus = attack.name === 'throw' ? hits * 3 : hits * 2;
-  return { damage: move.damage + bonus, facing: fighter.facing,
+  return { damage: move.damage + bonus, combo: hits > 0, facing: fighter.facing,
     grab: attack.name === 'throw' ? GRAPPLES[fighter.id].style : undefined, queued: attack.grabQueued };
 }
 
@@ -838,6 +907,16 @@ function attackContact(fighter, opponent, referee) {
   }
   attack.spent = Boolean(contact) || !move.activeUntil;
   if (contact && move.activeUntil) fighter.rush = null;
+  if (contact?.blocked) {
+    fighter.attack = null;
+    resetHeight(fighter);
+    fighter.recover = 0.24;
+    setPose(fighter, 'hit');
+  }
+  if (contact && !contact.blocked && !contact.referee) {
+    attack.landed = true;
+    attack.contactTime = attack.time;
+  }
   return contact && !contact.blocked ? contact : null;
 }
 
@@ -863,6 +942,13 @@ function addImpact(match, fighter, attack) {
 function receiveAttack(match, fighter, attack) {
   fighter.combo = null;
   addImpact(match, fighter, attack);
+  if (!attack.miss) {
+    const source = match.fighters[1 - match.fighters.indexOf(fighter)];
+    momentum(source, attack.counter || attack.cornerDive ? 15 : attack.atMat && !attack.aerial ? 12 :
+      attack.combo ? 8 : 3);
+    if (attack.finisher) momentum(fighter, -25);
+  }
+  if (attack.fall || attack.atMat) vibrate(match, fighter, attack.finisher ? 0.55 : 0.32);
   if (attack.corner) {
     const { x, z, side } = attack.corner;
     const target = matPoint(x + inward(side).x * 22, z + (z === 0 ? 9 : -9));
@@ -885,12 +971,20 @@ function receiveAttack(match, fighter, attack) {
   resetHeight(fighter);
   const fall = attack.fall || exhaustedBeforeHit;
   const push = attack.push || { x: attack.facing * (fall ? 9 : 3), z: 0 };
-  Object.assign(fighter, surfacePoint(fighter, fighter.x + push.x * attack.power, fighter.z + push.z * attack.power));
+  if (attack.running && !attack.aerial && fighter.surface === 'mat' && fighter.health <= 20) {
+    const gate = outwardGate(fighter, Math.sign(push.x), Math.sign(push.z));
+    if (gate) {
+      beginMotion(fighter, 'fall', gate.floor, 'floor', 0, 0.44).damage = 0;
+      return;
+    }
+  }
   if (fall) knockDown(match, fighter);
   else {
     fighter.recover = 0.23;
     setPose(fighter, 'hit');
   }
+  recoil(fighter, push, attack.power, fall, !fall ? 0 : attack.finisher ? 8 :
+    attack.atMat && !attack.miss ? 6 : attack.running ? 3 : 4);
 }
 
 function beginHold(match, index, contact) {
@@ -927,13 +1021,21 @@ function updateKnockdowns(match, previous, commands) {
   for (const [index, fighter] of match.fighters.entries()) {
     const down = fighter.knockdown;
     if (!down || down !== previous[index]) continue;
+    if (fighter.id === 'taker' && !fighter.sitUpUsed && fighter.health > 0 && !fighter.motion &&
+        commands[index].taunt && match.elapsed - down.startedAt >= 0.3) {
+      fighter.sitUpUsed = true;
+      startRise(fighter);
+      fighter.sittingUp = true;
+      fighter.recover = 0.38;
+      continue;
+    }
     const now = Math.min(match.elapsed, down.deadline);
     if (!match.twoPlayer && index === 1) {
       down.taps += pulse(down, down.botTapInterval, now - down.startedAt);
     } else if (match.elapsed <= down.deadline + EPSILON) {
       down.taps += Number(commands[index].pin || 0);
     }
-    if (down.taps >= down.needed) startRise(fighter);
+    if (down.taps >= down.needed || (down.mutual && match.elapsed + EPSILON >= down.deadline)) startRise(fighter);
     else if (match.elapsed + EPSILON >= down.deadline) knockedOut.push(index);
   }
   if (knockedOut.length) {
@@ -1024,6 +1126,8 @@ function catchDive(match, index, jumper, jump) {
   if (match.clock === 0 || !jump?.motion.fromCorner || jump.motion.hit || catcher.pose !== 'catch' ||
       catcher.age > CATCH_TIME + EPSILON || !jumpContactWith(jumper, catcher, jump)) return false;
   beginCarry(match, index);
+  match.hold.caughtDive = true;
+  momentum(catcher, 15);
   return true;
 }
 
@@ -1036,15 +1140,15 @@ function outwardGate(attacker, x, z) {
   return null;
 }
 
-function beginCarryToss(hold, attacker, defender, command) {
+function beginCarryToss(hold, attacker, defender, command, slam = false) {
   const x = command.x || 0, z = command.z || 0;
   const length = Math.hypot(x, z) || 1;
   const dx = x || z ? x / length : attacker.facing;
   const dz = z / length;
   if (dx) attacker.facing = Math.sign(dx);
-  const gate = outwardGate(attacker, dx, dz);
-  const landing = gate?.floor || surfacePoint(attacker, attacker.x + dx * 30, attacker.z + dz * 20);
-  Object.assign(hold, { phase: 'toss', elapsed: 0, duration: TOSS_TIME,
+  const gate = slam ? null : outwardGate(attacker, dx, dz);
+  const landing = gate?.floor || surfacePoint(attacker, attacker.x + dx * (slam ? 12 : 30), attacker.z + dz * 20);
+  Object.assign(hold, { phase: 'toss', slam, elapsed: 0, duration: slam ? 0.32 : TOSS_TIME,
     from: { x: defender.x, z: defender.z, height: defender.height },
     to: { ...landing, surface: gate ? 'floor' : attacker.surface, height: gate ? 0 : attacker.height } });
   defender.facing = attacker.facing;
@@ -1064,10 +1168,12 @@ function updateControlHold(match, commands, dt, attacker, defender) {
       match.hold = null;
       defender.surface = to.surface;
       receiveAttack(match, defender, scaleAttack(attacker, {
-        damage: 20, fall: true, atMat: true, facing: attacker.facing, push: { x: 0, z: 0 }
+        damage: hold.slam ? 23 : 20, fall: true, atMat: true, facing: attacker.facing, push: { x: 0, z: 0 }
       }));
-      attacker.recover = 0.18;
-      setPose(attacker, 'idle');
+      attacker.recover = hold.slam ? 0.38 : 0.18;
+      setPose(attacker, hold.slam ? 'land' : 'idle');
+      if (hold.cover && defender.surface === 'mat' && match.clock > 0 && inRange(attacker, defender, 32, 21))
+        startPin(match, hold.index, 'cover');
     }
     return;
   }
@@ -1094,22 +1200,27 @@ function updateControlHold(match, commands, dt, attacker, defender) {
     beginCarry(match, hold.index, hold.escape);
     return;
   }
+  if (hold.caughtDive && command.strike) {
+    beginCarryToss(hold, attacker, defender, {}, true);
+    return;
+  }
   if (!dragging && command.throw) {
     beginCarryToss(hold, attacker, defender, command);
     return;
   }
   const x = command.x || 0, z = command.z || 0;
-  const distance = dt * speedFactor(attacker) * 0.5 / Math.max(1, Math.hypot(x, z));
+  const distance = dt * speedFactor(attacker) * 0.5 * (1 - 0.35 * load(attacker, defender)) / Math.max(1, Math.hypot(x, z));
   if (x) attacker.facing = Math.sign(x);
   const point = surfacePoint(attacker, attacker.x + x * WALK.x * distance, attacker.z + z * WALK.z * distance);
   if (point.x === attacker.x && point.z === attacker.z) attacker.age = 0;
   Object.assign(attacker, point);
   defender.facing = attacker.facing;
-  const lift = dragging ? 0 : hold.startLift + (24 - hold.startLift) * Math.min(1, hold.elapsed / 0.16);
+  const lift = dragging ? 0 : hold.startLift + (24 - hold.startLift) * Math.min(1, hold.elapsed / (0.16 + 0.25 * load(attacker, defender)));
   placeControlledFighter(attacker, defender, dragging, lift);
 }
 
 function carryBotCommand(attacker, hold) {
+  if (hold.caughtDive && attacker.id === 'yokozuna' && hold.elapsed >= 0.2) return { strike: true };
   const gate = gatesNear(attacker).find(({ mat }) => attacker.surface === 'mat' && inRange(attacker, mat, 20, 8));
   if (gate) {
     const x = Math.sign(gate.floor.x - gate.mat.x);
@@ -1162,6 +1273,43 @@ function finishClinchMove(match, hold, attacker, defender) {
   }
 }
 
+export function reversalWindow(match, index) {
+  const hold = match.hold;
+  const f = match.fighters[index];
+  if (!hold) {
+    const source = match.fighters[1 - index];
+    const attack = source.attack;
+    const move = SIGNATURES[source.id];
+    return Boolean(attack?.name === 'signature' && !move.grab && attack.target !== 'referee' &&
+      !attack.spent && !attack.tried && f.health && canAct(f) &&
+      move.impact - attack.time <= (f.id === 'bret' ? 0.20 : 0.14));
+  }
+  if (hold.index === index || hold.tried || hold.reversed || !f.health ||
+      !['clinch', 'throw'].includes(hold.phase)) return false;
+  const bonus = f.id === 'bret' ? 0.06 : 0;
+  const span = (hold.contact.signature ? 0.14 : hold.phase === 'clinch' ? 0.25 : 0.20) + bonus;
+  const start = hold.phase === 'clinch' ? 0.12 : hold.duration * 0.18;
+  return hold.elapsed >= start && hold.elapsed < start + span;
+}
+
+function reverseHold(match, hold, attacker, defender) {
+  const index = 1 - hold.index;
+  const behind = hold.phase === 'throw';
+  resetHeight(defender);
+  if (behind) {
+    const next = surfacePoint(attacker, attacker.x - attacker.facing * 11, attacker.z);
+    Object.assign(defender, next);
+  }
+  setFacing(defender, attacker);
+  const special = defender.id === 'ddp' && behind;
+  beginHold(match, index, scaleAttack(defender, { damage: special ? 26 : 20,
+    facing: defender.facing, grab: GRAPPLES[defender.id].style, signature: special,
+    queued: behind, counter: behind }));
+  match.hold.reversed = true;
+  if (behind) match.hold.elapsed = special ? SIGNATURE_CLINCH : CLINCH_WINDUP;
+  if (!behind) momentum(defender, 15);
+}
+
 function updateHold(match, commands, dt) {
   const hold = match.hold;
   const attacker = match.fighters[hold.index];
@@ -1172,6 +1320,19 @@ function updateHold(match, commands, dt) {
   if (hold.phase === 'carry' || hold.phase === 'drag' || hold.phase === 'toss') {
     updateControlHold(match, commands, dt, attacker, defender);
     return;
+  }
+  const cpu = !match.twoPlayer && hold.index === 0;
+  const available = reversalWindow(match, 1 - hold.index);
+  if (cpu && available && hold.botReverse === undefined) {
+    hold.botReverse = match.bot.random() < DIFFICULTIES[match.bot.difficulty].block * 0.45;
+  }
+  const attempt = cpu ? hold.botReverse && available : commands[1 - hold.index].guardTap;
+  if (attempt && !hold.tried && !hold.reversed && match.clock > 0) {
+    hold.tried = true;
+    if (available) {
+      reverseHold(match, hold, attacker, defender);
+      return;
+    }
   }
   const grapple = GRAPPLES[attacker.id];
   if (hold.phase === 'clinch') {
@@ -1206,7 +1367,8 @@ function updateHold(match, commands, dt) {
     hold.phase = 'throw';
     hold.elapsed = 0;
     const signature = SIGNATURES[attacker.id];
-    hold.duration = hold.contact.signature ? signature.duration - signature.impact : grapple.duration;
+    hold.duration = (hold.contact.signature ? signature.duration - signature.impact : grapple.duration) *
+      (1 + 0.4 * load(attacker, defender));
     const style = hold.contact.grab;
     setPose(attacker, 'grappling');
     setPose(defender, 'caught' + style[0].toUpperCase() + style.slice(1));
@@ -1221,6 +1383,11 @@ function updateHold(match, commands, dt) {
   receiveAttack(match, defender, { ...hold.contact, fall: true, atMat: true });
   attacker.recover = 0.32;
   setPose(attacker, 'land');
+  if (hold.reversed && attacker.id === 'ddp' && attacker.surface === 'mat' && !hold.cover) mutualFall(match);
+  if (hold.cover && match.clock > 0 && defender.surface === 'mat' && attacker.health > 0) {
+    const style = attacker.id === 'taker' ? 'kneel' : attacker.id === 'ddp' ? 'crawl' : 'cover';
+    startPin(match, hold.index, style);
+  }
 }
 
 function placeHeldReferee(referee, attacker, progress = 0) {
@@ -1372,13 +1539,13 @@ function retreatTarget(fighter, player) {
   return matPoint(fighter.x, z);
 }
 
-function cornerAttack(corner, player) {
+function cornerAttack(corner, player, fighter) {
   if (!grounded(player) || player.surface !== 'mat') return null;
   const x = inward(corner.side).x;
   const z = corner.z === 0 ? 1 : -1;
   const progress = player.pose === 'down' ? 0.96 : 0.85;
   return [{ x, z }, { x, z: 0 }, { x: 0, z }].find((direction) => {
-    const { target } = cornerLanding(corner, direction.x, direction.z);
+    const { target } = cornerLanding(corner, direction.x, direction.z, fighter);
     return inRange(player, {
       x: corner.x + (target.x - corner.x) * progress,
       z: corner.z + (target.z - corner.z) * progress
@@ -1406,7 +1573,7 @@ function pickBotPlan(match) {
         Math.abs(player.z - fighter.z) <= 10 && fighter.z >= 12 && fighter.z <= RING.depth - 12) {
       options.push({ name: 'rush', weight: 2, side, ropeX, z: fighter.z });
     }
-    const corner = CORNERS.find((point) => walkDistance(fighter, point) <= 37 && cornerAttack(point, player));
+    const corner = CORNERS.find((point) => walkDistance(fighter, point) <= 37 && cornerAttack(point, player, fighter));
     if (corner) options.push({ name: 'corner', weight: 2, corner });
     if (inRange(fighter, player, 23, 11)) {
       options.push({ name: 'retreat', weight: 2, target: retreatTarget(fighter, player) });
@@ -1556,9 +1723,9 @@ function chooseFollowUp(match, fighter, player) {
     let closest;
     let fastest = remaining;
     for (const corner of fighter.corner ? [fighter.corner] : CORNERS) {
-      const direction = cornerAttack(corner, player);
+      const direction = cornerAttack(corner, player, fighter);
       if (!direction) continue;
-      const landing = cornerLanding(corner, direction.x, direction.z);
+      const landing = cornerLanding(corner, direction.x, direction.z, fighter);
       const approach = fighter.corner ? 0 : CORNER_CLIMB_TIME +
         walkDistance(fighter, matPoint(corner.x, corner.z)) / (WALK.x * speedFactor(fighter));
       const time = approach + BOT_DIVE_DELAY + landing.duration;
@@ -1598,7 +1765,7 @@ function botFollowUp(match, fighter, player) {
       }
       if (fighter.age + EPSILON < BOT_DIVE_DELAY) return {};
       knockdown.followUp = { kind: 'wait' };
-      const direction = cornerAttack(fighter.corner, player);
+      const direction = cornerAttack(fighter.corner, player, fighter);
       if (direction && match.elapsed + cornerLanding(fighter.corner, direction.x, direction.z).duration <= knockdown.deadline) {
         return { ...direction, jump: true, strike: true };
       }
@@ -1628,6 +1795,12 @@ function botInput(match, dt) {
   if (bot.awaitingRebound && !player.rush) bot.awaitingRebound = false;
   if (fighter.attack) return botComboCommand(match, fighter);
   if (fighter.rush?.whipped) return {};
+  if (fighter.knockdown && player.pose === 'perch' && player.age > DIFFICULTIES[bot.difficulty].reaction &&
+      !fighter.knockdown.readCorner && defenseOptions(fighter, player).roll) {
+    fighter.knockdown.readCorner = true;
+    if (bot.random() < DIFFICULTIES[bot.difficulty].avoidDive * 0.4)
+      return { x: player.x < RING.width / 2 ? 1 : -1, jump: true };
+  }
   if (player.motion?.kind === 'jump' && bot.reactedToJump !== player.motion) {
     const { catchJump, roll } = defenseOptions(fighter, player);
     if (catchJump || roll) {
@@ -1641,7 +1814,21 @@ function botInput(match, dt) {
       }
     }
   }
-  if (fighter.knockdown || fighter.recover > EPSILON || fighter.motion || fighter.pose === 'taunt') return {};
+  if (fighter.knockdown) {
+    if (canCrawlPin(match, 1) && player.health <= 35) return { throw: true };
+    if (fighter.id === 'taker' && !fighter.sitUpUsed && fighter.health > 0 && fighter.health < 45) return { taunt: true };
+    if (player.knockdown && fighter.knockdown.mutual) return steer(fighter, player, 15, 7);
+    return {};
+  }
+  if (fighter.recover > EPSILON || fighter.motion || fighter.pose === 'taunt') return {};
+  if (player.rush && !player.rush.whipped && !player.lean && !fighter.rush &&
+      !bot.awaitingRebound && !bot.cooldown && !player.rush.checked &&
+      fighter.health > 0 && fighter.surface === 'mat' && inRange(fighter, player, 33, 14) &&
+      forwardOf(player.rush, fighter.x - player.x, fighter.z - player.z) > 0) {
+    player.rush.checked = true;
+    if (bot.random() < DIFFICULTIES[bot.difficulty].block)
+      return bot.style === 'grapple' ? { throw: true } : { block: true, botCounter: true };
+  }
   if (fighter.rush) {
     const rush = fighter.rush;
     const dx = player.x - fighter.x, dz = player.z - fighter.z;
@@ -1675,7 +1862,7 @@ function botInput(match, dt) {
   }
   if (fighter.corner) {
     if (fighter.health === 0) return { interact: true };
-    const direction = cornerAttack(fighter.corner, player);
+    const direction = cornerAttack(fighter.corner, player, fighter);
     if (!direction) return { interact: true };
     if (fighter.age < BOT_DIVE_DELAY) return {};
     startGuard(match);
@@ -1759,7 +1946,7 @@ function botInput(match, dt) {
     }
     case 'corner': {
       const { corner } = plan;
-      if (cornerAttack(corner, player)) {
+      if (cornerAttack(corner, player, fighter)) {
         if (nearCorner(fighter) === corner) return { interact: true };
         return steer(fighter, matPoint(corner.x, corner.z));
       }
@@ -1795,7 +1982,7 @@ function moveReferee(match, target, dt) {
   const offset = match.pin ? (target.x > RING.width / 2 ? -37 : 37) : 0;
   const x = clamp(target.x + offset, 14, RING.width - 14);
   const z = clamp(target.z - 11, 3, RING.depth - 7);
-  const speed = 82 * dt;
+  const speed = (match.pin ? 130 : 82) * dt;
   ref.moving = Math.abs(x - ref.x) + Math.abs(z - ref.z) > 0.7;
   if (Math.abs(target.x - ref.x) > 0.7) ref.facing = target.x > ref.x ? 1 : -1;
   ref.x += clamp(x - ref.x, -speed, speed);
@@ -1807,10 +1994,14 @@ function updateRopes(match, dt) {
     const contact = match.fighters.find((fighter) => fighter.lean === edge);
     if (contact) {
       rope.position = clamp(contactAlong(edge, contact), 0.08, 0.92);
-      rope.flex = Math.min(1, rope.flex + 5.6 * dt);
+      rope.flex = Math.min(ropeStretch(contact), rope.flex + 5.6 * dt);
+      rope.wave = 0;
     } else {
+      if (rope.flex > 0) rope.wave = Math.max(rope.wave || 0, rope.flex * 0.34);
       rope.flex = Math.max(0, rope.flex - 4.8 * dt);
+      if (!rope.flex) rope.wave = (rope.wave || 0) * Math.exp(-5 * dt);
     }
+    rope.oscillation = rope.flex ? 0 : (rope.wave || 0) * Math.sin(match.elapsed * 42);
   }
 }
 
@@ -1851,12 +2042,15 @@ function beginPin(match, index) {
   if (canPin(match, index)) startPin(match, index);
 }
 
-function startPin(match, index) {
+function startPin(match, index, style = 'standard') {
   const attacker = match.fighters[index];
   const defender = match.fighters[1 - index];
   setFacing(attacker, defender);
   attacker.x = clamp(defender.x - attacker.facing * 8, 5, RING.width - 5);
   attacker.z = defender.z;
+  attacker.recover = 0;
+  attacker.knockdown = null;
+  defender.recoil = null;
   attacker.lean = null;
   attacker.rush = null;
   attacker.combo = null;
@@ -1868,7 +2062,7 @@ function startPin(match, index) {
   const resistance = clamp((defender.health - 20) / 80, 0, 1);
   const botTapInterval = BOT_PIN_TAP_INTERVAL - (index === 0 ? 0.28 * resistance : 0);
   match.pin = {
-    attacker: index, elapsed: 0, paused: 0, count: 0, pressure: 1,
+    attacker: index, style, elapsed: 0, paused: 0, count: 0, pressure: 1,
     needed: escapeThreshold(defender.health, 32, 8),
     pressurePerTap: PIN_PRESSURE_PER_TAP * (1 - 0.60 * resistance),
     botTapInterval, nextBotTap: botTapInterval
@@ -1892,6 +2086,14 @@ function updatePin(match, commands, dt, refereeDt) {
 
   const ropeBreak = canReachRopes(defender) &&
     (!match.twoPlayer && pin.attacker === 0 ? pin.elapsed >= 0.37 : defending.ropeBreak || defending.block);
+  if (!ropeBreak && pin.style !== 'reverse' && defender.health > 0 && defending.guardTap && !pin.tried) {
+    pin.tried = true;
+    if (pin.elapsed >= 0.12 && pin.elapsed < 0.32 && match.clock > 0) {
+      momentum(defender, 15);
+      startPin(match, 1 - pin.attacker, 'reverse');
+      return;
+    }
+  }
   const freshBotEscaped = !match.twoPlayer && pin.attacker === 0 && defender.health >= FRESH_DEFENDER_HEALTH &&
     pin.elapsed + EPSILON >= FRESH_BOT_KICK_OUT_TIME;
   if (ropeBreak || freshBotEscaped || pin.pressure <= EPSILON) {
@@ -1899,10 +2101,14 @@ function updatePin(match, commands, dt, refereeDt) {
     return;
   }
 
-  const counting = canRefereeCount(match.referee);
+  const counting = canRefereeCount(match.referee) && inRange(match.referee, defender, 42, 25);
+  pin.waiting = !counting;
   pin.paused += counting ? dt - refereeDt : dt;
   if (!counting) {
-    if (refereeHasLeft(match.referee)) pin.count = 0;
+    if (refereeHasLeft(match.referee)) {
+      pin.count = 0;
+      pin.paused = pin.elapsed;
+    }
     return;
   }
   pin.count = Math.min(3, Math.floor(pin.elapsed - pin.paused + EPSILON));
@@ -1913,6 +2119,10 @@ function releasePin(match, reason) {
   const { attacker } = match.pin;
   setPose(match.fighters[attacker], 'idle');
   const defender = match.fighters[1 - attacker];
+  if (match.pin.count === 2) {
+    momentum(defender, 20);
+    match.referee.nearFallUntil = match.elapsed + 0.65;
+  }
   startRise(defender);
   match.pin = null;
   match.pinBreak = reason;
@@ -1931,7 +2141,10 @@ function updateOutside(match, dt, refereeDt) {
   const counting = canRefereeCount(match.referee);
   match.outside.paused += counting ? dt - refereeDt : dt;
   if (!counting) {
-    if (refereeHasLeft(match.referee)) match.outside.count = 0;
+    if (refereeHasLeft(match.referee)) {
+      match.outside.count = 0;
+      match.outside.paused = match.outside.elapsed;
+    }
     return outside[0];
   }
   match.outside.count = Math.min(OUTSIDE_COUNT, Math.floor(match.outside.elapsed - match.outside.paused + EPSILON));
@@ -1945,8 +2158,64 @@ function updateOutside(match, dt, refereeDt) {
   return outside[0];
 }
 
+function mutualFall(match) {
+  for (const f of match.fighters) {
+    if (!f.knockdown) knockDown(match, f);
+    f.knockdown.mutual = true;
+    f.knockdown.deadline = match.elapsed + 6;
+  }
+}
+
+// Resolve both inputs together so a double clothesline has no seat advantage.
+function resolveCollision(match, contacts) {
+  const runs = match.fighters.map((f, index) => {
+    if (f.attack?.speed) return !f.attack.spent || contacts[index]?.running ? f.attack : null;
+    return f.rush;
+  });
+  const closing = runs.map((r, i) => {
+    const a = match.fighters[i], b = match.fighters[1 - i];
+    return r && !a.lean && !a.motion && !a.knockdown && a.surface === b.surface &&
+      forwardOf(r, b.x - a.x, b.z - a.z) >= -2;
+  });
+  const [a, b] = match.fighters;
+  if (closing.every(Boolean) && inRange(a, b, 13, 7) && forwardOf(runs[0], runs[1].x, runs[1].z) < 0) {
+    const ratio = impetus(a, runs[0]) / impetus(b, runs[1]);
+    contacts[0] = ratio >= 0.8 ? { damage: 15, fall: true, facing: a.facing } : null;
+    contacts[1] = ratio <= 1.25 ? { damage: 15, fall: true, facing: b.facing } : null;
+    return;
+  }
+  for (let i = 0; i < 2; i++) {
+    const runner = match.fighters[i], other = match.fighters[1 - i];
+    const hit = contacts[i];
+    if (hit?.reversed) {
+      contacts[i] = null;
+      contacts[1 - i] = { damage: 18, fall: true, facing: -runner.facing, counter: true };
+      other.recover = 0.3;
+      setFacing(other, runner);
+      setPose(other, 'strike');
+      return;
+    }
+    if (other.knockdown || other.motion || other.corner || other.recover || other.attack || other.hanging ||
+        other.health <= 0 || contacts[1 - i] || hit?.referee || runner.surface !== other.surface) continue;
+    const run = runs[i];
+    const counter = closing[i] && other.parry > 0 && inRange(runner, other, 21, 9);
+    const heavy = run && hit?.running && !hit.aerial && impetus(other) > impetus(runner, run) * 1.08;
+    if (counter || heavy) {
+      contacts[i] = null;
+      contacts[1 - i] = { damage: counter ? 19 : 14, counter: true, fall: true,
+        facing: -runner.facing, push: { x: -run.x * 11, z: -run.z * 11 } };
+      other.parry = 0;
+      other.recover = 0.26;
+      setFacing(other, runner);
+      setPose(other, 'strike');
+      return;
+    }
+  }
+}
+
 function resolveContacts(match, contacts) {
   const [player, bot] = match.fighters;
+  resolveCollision(match, contacts);
   const fighterAttacks = contacts.map((contact, index) =>
     contact?.referee ? null : scaleAttack(match.fighters[index], contact));
   const [playerAttack, botAttack] = fighterAttacks;
@@ -1958,8 +2227,32 @@ function resolveContacts(match, contacts) {
   else {
     if (playerAttack && !playerAttack.grab) receiveAttack(match, bot, playerAttack);
     if (botAttack && !botAttack.grab) receiveAttack(match, player, botAttack);
+    if (player.knockdown && bot.knockdown && playerAttack?.fall && botAttack?.fall) mutualFall(match);
   }
   contacts.forEach((contact, index) => contactReferee(match, index, contact, fighterAttacks[1 - index]));
+}
+
+export function canCrawlPin(match, index) {
+  const a = match.fighters[index], b = match.fighters[1 - index];
+  const down = a.knockdown;
+  return Boolean(down && !a.motion && down.taps >= down.needed * 0.6 && a.health > 0 &&
+    b.knockdown && !b.motion && a.surface === 'mat' && b.surface === 'mat' &&
+    inRange(a, b, 22, 12) && !match.hold && !match.pin && match.clock > 0);
+}
+
+function coverMove(match, index) {
+  const f = match.fighters[index];
+  if (match.hold) return match.hold.index === index && ['throw', 'toss'].includes(match.hold.phase) ? match.hold : null;
+  if (f.motion?.kind === 'jump' && (f.motion.running || f.motion.strike || f.motion.fromCorner)) return f.motion;
+  if (f.attack?.name === 'bodyPress' || (f.attack?.name === 'signature' && SIGNATURES[f.id].fall)) return f.attack;
+  return null;
+}
+
+export function canQueuePin(match, index) {
+  const move = coverMove(match, index);
+  if (!move || match.fighters[index].surface !== 'mat' || move.to?.surface === 'floor') return false;
+  const duration = move.duration ?? attackTimeline(match.fighters[index]).duration;
+  return duration - (move.elapsed ?? move.time) <= 0.30 + EPSILON;
 }
 
 function exchange(match, commands, dt) {
@@ -1967,14 +2260,34 @@ function exchange(match, commands, dt) {
   const interaction = referee.interaction;
   const [command, secondCommand] = commands;
   const previousKnockdowns = [player.knockdown, bot.knockdown];
+  for (const [i, f] of match.fighters.entries()) {
+    const source = match.fighters[1 - i];
+    const attack = source.attack;
+    if (commands[i].ropeBreak && f.health && canAct(f) && attack?.name === 'signature' &&
+        !attack.spent && !attack.tried && !SIGNATURES[source.id].grab && attack.target !== 'referee') {
+      attack.reversed = reversalWindow(match, i);
+      attack.tried = true;
+    }
+  }
+  const covers = commands.map((cmd, index) => {
+    const move = coverMove(match, index);
+    if (move && canQueuePin(match, index) && (cmd.pin ||
+        (index === 1 && !match.twoPlayer && player.health <= 35))) move.cover = true;
+    return move;
+  });
+  const crawlPins = commands.map((cmd, i) => Boolean(cmd.throw && canCrawlPin(match, i)));
+  if (crawlPins[0] !== crawlPins[1]) {
+    startPin(match, crawlPins[0] ? 0 : 1, 'crawl');
+    return;
+  }
   if (beginGroundControl(match, 0, command) || beginGroundControl(match, 1, secondCommand)) return;
   const start = match.fighters.map(({ x, z }) => [x, z]);
   const playerJump = interaction?.index === 0 ? null : advanceWrestler(match, player, bot, command, dt, 'nearest');
   const botJump = interaction?.index === 1 ? null :
     advanceWrestler(match, bot, player, secondCommand, dt, match.twoPlayer ? 'nearest' : secondCommand.target || 'opponent');
   if (!interaction && (catchDive(match, 0, bot, botJump) || catchDive(match, 1, player, playerJump))) return;
-  const playerAirHit = playerJump && jumpContact(player, bot, referee, playerJump);
-  const botAirHit = botJump && jumpContact(bot, player, referee, botJump);
+  const playerAirHit = playerJump && jumpContact(match, player, bot, referee, playerJump);
+  const botAirHit = botJump && jumpContact(match, bot, player, referee, botJump);
   const intended = match.fighters.map(({ x, z }) => [x, z]);
   separate(match.fighters);
   measureSteps(match.fighters, start, intended);
@@ -1984,6 +2297,15 @@ function exchange(match, commands, dt) {
   if (interaction && referee.interaction === interaction) updateRefereeInteraction(match, commands[interaction.index], dt);
   updateKnockdowns(match, previousKnockdowns, commands);
   if (!match.end && match.clock > 0) {
+    for (let i = 0; i < 2; i++) {
+      const move = covers[i], f = match.fighters[i], target = match.fighters[1 - i];
+      if (!match.hold && move?.cover && (move.hitOpponent || move.landed) && coverMove(match, i) !== move &&
+          !f.knockdown && f.health && !f.motion && !f.attack && f.surface === 'mat' &&
+          target.surface === 'mat' && target.knockdown && !target.motion && inRange(f, target, 32, 14)) {
+        startPin(match, i, f.id === 'savage' ? 'hook' : 'splash');
+        return;
+      }
+    }
     const wantsPin = command.pin && !previousKnockdowns[0];
     if (wantsPin) beginPin(match, 0);
     const secondPin = secondCommand.pin && !previousKnockdowns[1];
@@ -2010,14 +2332,24 @@ export function stepMatch(match, command = {}, dt = STEP, opponentCommand = {}) 
   }
 
   if (!match.twoPlayer) updateBotAttackWait(match, dt);
+  const inputs = [command, opponentCommand].map((input, i) => {
+    const f = match.fighters[i];
+    const guardTap = Boolean(input.ropeBreak || (input.block && !f.blockHeld));
+    f.blockHeld = Boolean(input.block);
+    return { ...input, block: Boolean(input.block || input.ropeBreak), guardTap };
+  });
   if (match.pin) {
-    updatePin(match, [command, opponentCommand], dt, refereeDt);
+    updatePin(match, inputs, dt, refereeDt);
   } else if (match.hold) {
-    updateHold(match, [command, opponentCommand], dt);
+    const index = match.hold.index;
+    if (canQueuePin(match, index) && (inputs[index].pin || (!match.twoPlayer && index === 1 && match.fighters[0].health <= 35))) {
+      match.hold.cover = true;
+    }
+    updateHold(match, inputs, dt);
   } else {
-    const secondCommand = match.twoPlayer ? opponentCommand :
+    const secondCommand = match.twoPlayer ? inputs[1] :
       referee.interaction?.index === 1 ? {} : botInput(match, dt);
-    exchange(match, [command, secondCommand], dt);
+    exchange(match, [inputs[0], secondCommand], dt);
   }
   if (!match.pin && !match.end) {
     const outside = updateOutside(match, dt, refereeDt);
@@ -2025,7 +2357,9 @@ export function stepMatch(match, command = {}, dt = STEP, opponentCommand = {}) 
     if (match.end && match.hold) releaseHold(match);
   }
   updateRopes(match, dt);
-  match.crowdTime += dt * (match.fighters.some((fighter) => fighter.pose === 'taunt') ? 1.65 : 1);
+  const excited = match.fighters.some(f => f.pose === 'taunt' || f.momentum === 100) ||
+    match.impacts.some(hit => hit.heavy) || match.pin?.count === 2;
+  match.crowdTime += dt * (excited ? 1.65 : 1);
 
   if (match.end || match.clock !== 0) return;
   if (refereeHasLeft(referee)) {

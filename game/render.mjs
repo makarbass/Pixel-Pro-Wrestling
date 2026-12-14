@@ -1,4 +1,5 @@
 import { RING, FLOOR, clamp } from './arena.mjs';
+import { ropeStretch } from './physics.mjs';
 import { attackTimeline } from './match.mjs';
 import { drawPixelText } from './pixel-text.mjs';
 import { canRefereeCount } from './referee.mjs';
@@ -107,10 +108,12 @@ function refereePose(match, presentation) {
   const { pin, outside, referee } = match;
   if (!canRefereeCount(referee)) return referee.moving ? 'walk' : 'idle';
   if (pin) {
+    if (pin.waiting) return 'walk';
     if (pin.count === 3 && presentation >= 0.14) return 'finish';
     if (pin.count > 0 && pin.elapsed - (pin.paused ?? 0) - pin.count + presentation < 0.13) return 'slap';
     return 'ready';
   }
+  if (referee.nearFallUntil > match.elapsed) return 'count';
   const countTime = outside.elapsed - (outside.paused ?? 0);
   if (countTime > 0 && (outside.count === 10 || countTime % 1 >= 0.66 ||
       (outside.count > 0 && countTime % 1 < 0.15))) return 'count';
@@ -139,6 +142,7 @@ function poseTime(match, actor, strides) {
   if (move) {
     const { impact, duration } = move;
     const time = actor.attack.time;
+    if (time - actor.attack.contactTime < 0.05 && (move.fall || move.activeUntil)) return 0.40;
     return time < impact - 1e-8
       ? time / impact * 0.40
       : 0.40 + Math.max(0, time - impact) / (duration - impact) * 0.60;
@@ -185,6 +189,50 @@ function alignHold(match, actors) {
   partner.position = partner.position.map((value, i) => Math.round(value + (grip[i] - held[i]) * weight));
 }
 
+// Select keyframes from the same fighter's atlas so that alternate moves retain
+// the fighter's silhouette, clothing, pivot and orientation.
+function actionFrame(actor, match, clips, reduced) {
+  const frame = (name, i) => clips[actor.id + '.' + name][i];
+  const down = actor.knockdown;
+  const r = actor.recoil;
+  if (actor.pose === 'down' && down) {
+    if (r && !reduced) {
+      const t = clamp((r.time - 0.05) / r.duration, 0, 1);
+      actor.position[1] -= Math.round(r.bounce * 4 * t * (1 - t));
+      if (r.time < 0.05) return frame('fall', 2);
+    }
+    const progress = down.taps / down.needed;
+    if (progress >= 0.9) return frame('rise', 1);
+    if (progress >= 0.3) {
+      const clip = progress < 0.6 ? 'elbows' : 'crawl';
+      return frameAt(clips[actor.id + '.' + clip], down.crawling && !reduced ? actor.age : 0, true);
+    }
+  }
+  if (match.pin) {
+    const { style, elapsed } = match.pin;
+    if (actor.pose === 'pin') {
+      if (!canRefereeCount(match.referee) && elapsed > 0.65 && Math.floor(elapsed * 2) % 3 === 0)
+        return frame('pin', 0);
+      if (style === 'splash' || style === 'crawl') return frame('matCover', elapsed < 0.08 ? 0 : 1);
+      if (style === 'kneel') return frame('pin', elapsed < 0.17 ? 0 : 2);
+      if (style === 'hook' || style === 'reverse') return frame('hook', elapsed < 0.12 ? 0 : 1);
+    } else if (actor.pose === 'down' && (style === 'hook' || style === 'reverse')) {
+      actor.facing = match.fighters[match.pin.attacker].facing;
+      return frame('hooked', elapsed < 0.12 ? 0 : 1);
+    }
+  }
+  if (actor.pose === 'land' && actor.proneUntil > match.elapsed) return frame('matCover', 1);
+  if (actor.id === 'booker' && actor.attack?.name === 'clothesline' && actor.attack.time >= 0.08 &&
+      actor.attack.time < 0.25) return frame('signature', 2);
+  if (actor.motion?.fromCorner && actor.animationTime > 0.42) {
+    if (actor.id === 'savage') return frame('dive', 2);
+  }
+  if (actor.id === 'yokozuna' && actor.motion?.fromCorner)
+    return frameAt(clips['yokozuna.cornerDrop'], actor.animationTime, false);
+  if (actor.pose === 'rise' && actor.sittingUp) return frameAt(clips['taker.sitUp'], actor.age, false);
+  return actor.frame;
+}
+
 export function createRenderer(canvas, art) {
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) throw new Error('Canvas 2D is unavailable');
@@ -200,7 +248,7 @@ export function createRenderer(canvas, art) {
     const edge = actor.lean || motion?.edge;
     if (edge) {
       const [dx, dy] = ropeOffset[edge];
-      const flex = actor.lean ? Math.min(1, actor.age * 5.6) : motion.flex * (1 - motion.elapsed / motion.duration);
+      const flex = actor.lean ? Math.min(ropeStretch(actor), actor.age * 5.6) : motion.flex * (1 - motion.elapsed / motion.duration);
       actor.position[0] += Math.round(dx * flex);
       actor.position[1] += Math.round(dy * flex);
     }
@@ -274,6 +322,26 @@ export function createRenderer(canvas, art) {
     const { frames, duration } = arena.crowd;
     const frame = animateCrowd ? Math.floor(match.crowdTime / duration) % frames : 0;
     drawArenaBackdrop(ctx, arena, frame);
+    const impact = match.impacts.findLast(hit => hit.heavy);
+    const age = impact ? match.elapsed + presentation - impact.at : Infinity;
+    ctx.save();
+    if (!reducedMotion && age < 0.15) {
+      const offset = Math.round(3 * (1 - age / 0.15) * Math.cos(age * 85));
+      ctx.translate(0, offset);
+      drawArenaBackdrop(ctx, arena, frame);
+      if (age < 0.055) {
+        ctx.fillStyle = '#fff6db';
+        const x = Math.floor(width * (0.15 + (impact.at * 0.7 % 0.7)));
+        const y = Math.round(height * 0.28);
+        ctx.fillRect(x - 4, y, 9, 1);
+        ctx.fillRect(x, y - 4, 1, 9);
+        ctx.fillRect(x - 1, y - 1, 3, 3);
+      }
+    }
+    const ropeAt = edge => {
+      const rope = match.ropes[edge];
+      return reducedMotion || !rope.oscillation ? rope : { ...rope, flex: rope.flex + rope.oscillation };
+    };
 
     const refereeInteraction = match.referee.interaction;
     const pinning = match.pin?.attacker ?? (refereeInteraction?.phase === 'pin' ? refereeInteraction.index : null);
@@ -291,7 +359,10 @@ export function createRenderer(canvas, art) {
       repeat: true, depth: match.referee.z
     };
     if (referee.phase !== 'gone') actors.push(referee);
-    for (const actor of actors) placeSprite(arena, actor);
+    for (const actor of actors) {
+      placeSprite(arena, actor);
+      if (actor !== referee) actor.frame = actionFrame(actor, match, art.clips, reducedMotion);
+    }
     alignHold(match, actors);
     const anchor = progressFighter === undefined ? null : spriteBounds(actors[progressFighter]);
     actors.sort((a, b) => a.depth - b.depth);
@@ -304,12 +375,12 @@ export function createRenderer(canvas, art) {
     }
     ctx.drawImage(arena.images.apron, ...arena.ringside.apron);
     for (const edge of ['back', 'left', 'right']) {
-      for (const line of arena.ropes[edge]) drawRope(ctx, line, match.ropes[edge], edge);
+      for (const line of arena.ropes[edge]) drawRope(ctx, line, ropeAt(edge), edge);
     }
     for (const actor of actors) {
       if (!behindApron(actor) && !isInFront(actor)) drawSprite(actor);
     }
-    for (const line of arena.ropes.front) drawRope(ctx, line, match.ropes.front, 'front');
+    for (const line of arena.ropes.front) drawRope(ctx, line, ropeAt('front'), 'front');
     for (const actor of actors) {
       if (!behindApron(actor) && isInFront(actor)) drawSprite(actor);
     }
@@ -318,6 +389,7 @@ export function createRenderer(canvas, art) {
     }
     const count = canRefereeCount(referee)
       ? drawCount(arena, referee, match.pin?.count ?? match.outside.count, Boolean(match.pin)) : null;
+    ctx.restore();
     if (call) drawPixelText(ctx, call, width / 2, Math.round(height * 0.47), 3);
     return anchor && { fighter: anchor, count };
   };

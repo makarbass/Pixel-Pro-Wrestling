@@ -1,7 +1,7 @@
 import { ROSTER } from './roster.mjs';
 import { connectRoom, roomFromLink, roomLink, savedSeat } from './online.mjs';
 
-export function createRoomMenu({ art, menu, showPanel, focus, home, fight, snapshot, presentingPin }) {
+export function createRoomMenu({ art, menu, reserveReferee, showPanel, focus, home, fight, snapshot, presentingPin }) {
   const get = id => document.getElementById(id);
   const options = get('room-options'), status = get('room-status'), feedback = get('share-status'), link = get('room-link');
   const presence = get('room-presence');
@@ -68,7 +68,7 @@ export function createRoomMenu({ art, menu, showPanel, focus, home, fight, snaps
   function start(id, resume = null) {
     autoCopy = !id && !resume;
     connecting(resume ? 'Reconnecting…' : 'Starting the game server…');
-    session = connectRoom({ id, seat: resume, assets, onStatus: connecting,
+    session = connectRoom({ id, seat: resume, assets: { ...assets, reserveReferee: reserveReferee() }, onStatus: connecting,
       onSeat(value) { seat = value; window.history.replaceState(null, '', roomLink(seat.id)); },
       onClosed: notice, onRoom: update, onSnapshot(value, index) {
         if (isPlaying) snapshot(value, index);
@@ -178,7 +178,7 @@ export function createRoomMenu({ art, menu, showPanel, focus, home, fight, snaps
     }
     const buttons = [ready, change];
     if (index === 0) buttons.push(['venue', 'Change arena', () => command('edit', { target: 'arena' })]);
-    panel('Ready to fight?', `${ROSTER[me.fighter]} vs ${ROSTER[other.fighter]} · ${art.arenas[room.arena].name}`, [...buttons, leave]);
+    panel('Ready to fight?', `${ROSTER[me.fighter]} vs ${ROSTER[other.fighter]} · ${art.arenas[room.arena].name}${room.reserveReferee ? ' · Reserve referee' : ''}`, [...buttons, leave]);
   }
 
   return {

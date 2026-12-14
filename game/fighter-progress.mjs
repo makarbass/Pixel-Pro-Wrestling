@@ -8,11 +8,11 @@ export function getFighterProgress(match, keys) {
   if (match.end) return null;
   const { pin, hold, fighters, referee, elapsed } = match;
   if (pin) {
+    const counting = canRefereeCount(referee) && !pin.waiting;
     const ropeHint = pin.attacker === 1 && canReachRopes(fighters[0]) ? `${keys.ropeBreak} · Grab rope` : '';
     if (fighters[1 - pin.attacker].health === 0) {
-      const counting = canRefereeCount(referee);
       const instruction = counting ? `Count ${pin.count}/3` :
-        refereeHasLeft(referee) ? 'No count' : 'Waiting for referee';
+        refereeHasLeft(referee) && !referee.replacementAt ? 'No count' : 'Waiting for referee';
       return { kind: 'count', fighter: 1 - pin.attacker, label: 'Referee count', role: 'meter',
         value: pin.count, max: 3, fill: pin.count / 3, instruction, detail: ropeHint };
     }
@@ -20,7 +20,7 @@ export function getFighterProgress(match, keys) {
       kind: 'pin', fighter: 1 - pin.attacker, label: 'Pin pressure', role: 'meter',
       value: Math.ceil(pin.pressure * 100), max: 100, fill: pin.pressure,
       instruction: `Tap ${keys.pin} · ${pin.attacker === 0 ? 'Keep pin' : 'Kick out'}`,
-      detail: [ropeHint, canRefereeCount(referee) ? '' : 'No count'].filter(Boolean).join(' · ')
+      detail: [ropeHint, counting ? '' : 'No count'].filter(Boolean).join(' · ')
     };
   }
   if (hold?.phase === 'carry' || hold?.phase === 'drag') {
@@ -38,7 +38,7 @@ export function getFighterProgress(match, keys) {
   const seconds = Math.max(0, Math.ceil(deadline - elapsed - 1e-8));
   return {
     kind: 'rise', fighter: 0, label: 'Get-up progress', role: 'progressbar', value: taps, max: needed,
-    fill: taps / needed, instruction: `Tap ${keys.pin} · Get up`, detail: `${taps}/${needed} · ${seconds}s`,
+    fill: taps / needed, instruction: `Tap ${keys.pin} · Get up`, detail: `${taps}/${needed} · ${knockdown.mutual ? 'Auto ' : ''}${seconds}s`,
     valueText: `${taps} of ${needed} taps, ${seconds} seconds left`
   };
 }

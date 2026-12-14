@@ -2,7 +2,7 @@ import { createRoomMenu } from './room-menu.mjs';
 import { interpolate, localView } from './online.mjs';
 import {
   availableInteraction, canControlDown, cancelRopePress, canPin, canPinReferee, canReachRopes,
-  createMatch, defenseOptions, hasClinchMoves, STEP, stepMatch
+  createMatch, defenseOptions, hasClinchMoves, canCrawlPin, canQueuePin, reversalWindow, STEP, stepMatch
 } from './match.mjs';
 import { ArtLoadError, loadArt } from './assets.mjs';
 import { createRenderer } from './render.mjs';
@@ -49,6 +49,21 @@ const call = get('match-call');
 const pinHint = get('pin-hint');
 const fighterProgress = createFighterProgress(get('fighter-progress'), canvas, scoreboard);
 const announcement = get('announcement');
+const charges = [get('player-momentum'), get('bot-momentum')];
+const reserveToggle = get('reserve-toggle');
+const reserveKey = 'pixel-pro-wrestling.reserve-referee';
+let reserve = false;
+try { reserve = window.localStorage.getItem(reserveKey) === 'on'; } catch { /* Optional preference. */ }
+function showReserve() {
+  reserveToggle.setAttribute('aria-pressed', String(reserve));
+  get('reserve-state').textContent = reserve ? 'On' : 'Off';
+}
+showReserve();
+reserveToggle.addEventListener('click', () => {
+  reserve = !reserve;
+  showReserve();
+  try { window.localStorage.setItem(reserveKey, reserve ? 'on' : 'off'); } catch { /* Keep in memory. */ }
+});
 const health = [get('player-meter'), get('bot-meter')];
 const avatars = [get('player-avatar'), get('bot-avatar')];
 
@@ -99,7 +114,7 @@ let frameId = 0;
 let lastTime = null;
 let accumulated = 0;
 let resultDisplayTime = 0;
-let paintedClock;
+let paintedClock, lastThump = -1;
 let controlScheme = gamepadLayout.matches ? 'gamepad' : 'keyboard';
 let gamepadGuard = false;
 let gamepadInteract = false;
@@ -255,13 +270,18 @@ function updateScore() {
     drawPixelText(ctx, clockText, timerFace.width / 2, timerFace.height - 2, 3, ink);
   }
   const secondsToReady = Math.ceil(Math.max(0, match.fighters[0].signatureCooldown - 1e-8));
-  const cooldownText = secondsToReady > 0 ? `${secondsToReady}s` : '';
+  const cooldownText = secondsToReady > 0 ? `${secondsToReady}s` : match.fighters[0].momentum === 100 ? 'FINISH!' : '';
   if (signatureCooldown.textContent !== cooldownText) {
     signatureCooldown.textContent = cooldownText;
     gamepadCooldown.textContent = cooldownText;
   }
 
   match.fighters.forEach((fighter, index) => {
+    const charge = charges[index];
+    if (charge.getAttribute('aria-valuenow') !== String(fighter.momentum)) {
+      charge.setAttribute('aria-valuenow', fighter.momentum);
+      charge.style.setProperty('--charge', fighter.momentum + '%');
+    }
     const meter = health[index];
     const value = String(fighter.health);
     if (meter.getAttribute('aria-valuenow') === value) return;
@@ -273,6 +293,9 @@ function updateScore() {
 function refereeCall() {
   const { referee, elapsed } = match;
   const sinceChange = elapsed - referee.changedAt;
+  if (referee.phase === 'arriving') return 'Reserve referee';
+  if (referee.phase === 'gone' && referee.replacementAt) return 'New referee in ' + Math.ceil(referee.replacementAt - elapsed);
+  if (referee.nearFallUntil > elapsed && referee.phase === 'standing' && !match.pin) return 'Only two!';
   if (referee.phase === 'fleeing') return 'Referee fleeing';
   if (referee.phase === 'gone' && sinceChange < 3.3) return 'Referee left';
   if (referee.phase === 'down' && sinceChange < 1.4 && !referee.interaction) {
@@ -302,6 +325,9 @@ function updateCall(refereeMessage) {
   const { catchJump, roll } = hold || pin || refereeAction?.index === 0 ? {} : defenseOptions(player, opponent);
   const clinchMoves = hasClinchMoves(match, 0);
   const canLift = canControlDown(match, 0);
+  const queue = canQueuePin(match, 0);
+  const crawlPin = canCrawlPin(match, 0);
+  const reverse = reversalWindow(match, 0);
   const canDrag = canLift && player.surface === 'mat';
   const controlHold = hold?.phase === 'carry' || hold?.phase === 'drag';
   const controlling = controlHold && hold.index === 0;
@@ -317,7 +343,8 @@ function updateCall(refereeMessage) {
     gamepad.setLabel('A', clinchMoves ? 'Irish whip' : 'Strike');
     const clinch = hold || refereeAction;
     let bLabel = 'Grapple';
-    if (player.rush) bLabel = 'Clothesline';
+    if (crawlPin) bLabel = 'Pin';
+    else if (player.rush) bLabel = player.id === 'booker' ? 'Kick' : 'Clothesline';
     else if (catchJump) bLabel = 'Catch';
     else if (canDrag) bLabel = 'Drag';
     else if (hold?.index === 0 && hold.phase === 'carry' || clinch?.index === 0 && clinch.phase === 'clinch') bLabel = 'Throw';
@@ -325,23 +352,35 @@ function updateCall(refereeMessage) {
     gamepad.setLabel('B', bLabel);
     gamepad.setLabel('X', roll ? 'Roll' : 'Jump');
   }
-  if (!combatHints || pin || knockdown && !roll) {
-    setFooterHint('');
+  if (!combatHints || pin) {
+    const canReversePin = combatHints && pin?.attacker === 1 && player.health > 0 &&
+      pin.style !== 'reverse' && !pin.tried && pin.elapsed < 0.32 && !canReachRopes(player);
+    setFooterHint(canReversePin ? `${keys.ropeBreak} — Reverse pin` : '');
     return;
   }
 
   let hint = '';
   const action = availableInteraction(player);
   const interaction = action?.name;
-  if (player.rush?.whipped) {
+  if (reverse) {
+    hint = `${keys.ropeBreak} — Reverse!`;
+  } else if (queue) {
+    hint = `${keys.pin} — Cover on impact`;
+  } else if (crawlPin) {
+    hint = `${keys.throw} — Pin from the mat`;
+  } else if (knockdown && !roll) {
+    if (player.id === 'taker' && !player.sitUpUsed && player.health > 0 && match.elapsed - knockdown.startedAt >= 0.3)
+      hint = `${controlScheme === 'gamepad' ? 'X + Y' : 'T'} — Sit up`;
+    else if (player.surface === 'mat' && knockdown.taps >= knockdown.needed * 0.3) hint = 'Move — Crawl';
+  } else if (player.rush?.whipped) {
     hint = 'Irish whip · Block or attack after the rebound';
   } else if (roll || catchJump) {
     hint = [roll && `Direction + ${keys.jump} — Roll`, catchJump && `${keys.throw} — Catch`].filter(Boolean).join(' · ');
   } else if (player.rush) {
-    hint = `${keys.strike} — Body press · ${keys.throw} — Clothesline · ${keys.jump} — Jump`;
+    hint = `${keys.strike} — Body press · ${keys.throw} — ${player.id === 'booker' ? 'Kick' : 'Clothesline'} · ${keys.jump} — Jump`;
   } else if (hold) {
     if (hold.phase === 'carry' && controlling) {
-      hint = `${keys.throw} — Throw · ${keys.pin} — Release`;
+      hint = (hold.caughtDive ? `${keys.strike} — Slam · ` : '') + `${keys.throw} — Throw · ${keys.pin} — Release`;
     } else if (hold.phase === 'drag' && controlling) {
       hint = `Move — Drag · ${keys.interact} — Lift · ${keys.pin} — Release`;
     } else if (hold.phase === 'clinch') {
@@ -378,7 +417,10 @@ function updateCall(refereeMessage) {
   } else if (player.combo) {
     hint = player.combo.hits === 2 ? `${keys.throw} — Finish combo` : `${keys.strike} or ${keys.throw} — Continue combo`;
   }
-  if (!hint && refereeHasLeft(referee)) hint = 'Stamina decides at the time limit';
+  if (!hint && opponent.rush && !knockdown) hint = `${keys.strike} — Counter · ${keys.ropeBreak} — Reverse`;
+  if (!hint && player.momentum === 100 && !player.signatureCooldown)
+    hint = `${controlScheme === 'gamepad' ? 'A + X' : 'Shift + J'} — Finisher ready`;
+  if (!hint && refereeHasLeft(referee) && !referee.replacementAt) hint = 'Stamina decides at the time limit';
   setFooterHint(hint);
 }
 
@@ -394,6 +436,12 @@ function render() {
   if (mode === 'fight' && !refereeMessage) {
     if (match.pin && match.pin.count === 0 && (canRefereeCount(match.referee) || match.pin.elapsed < 0.65)) message = 'PIN';
     else if (match.elapsed < 0.65 && !match.outside.elapsed && !match.pin) message = 'FIGHT!';
+  }
+  const hit = match.impacts.findLast(item => item.heavy);
+  if (match.elapsed < lastThump) lastThump = -1;
+  if (mode === 'fight' && hit && hit.at > lastThump) {
+    lastThump = hit.at;
+    audio.thump();
   }
   const anchor = draw(selection.arena, match, !reducedMotion.matches, {
     reducedMotion: reducedMotion.matches,
@@ -567,7 +615,7 @@ function tick(now) {
     }
     const keys = controlLabels[controlScheme];
     if (match.referee.attacks !== previousRefereeAttacks) {
-      describe(refereeHasLeft(match.referee) ? 'The referee is leaving. Stamina decides at the time limit.' :
+      describe(refereeHasLeft(match.referee) ? (match.referee.replacementAt ? 'A reserve referee is on the way.' : 'The referee is leaving. Stamina decides at the time limit.') :
         `Referee down. ${match.referee.attacks} of ${REFEREE_ATTACK_LIMIT} attacks.`);
     } else if (previousRefereePhase === 'down' && match.referee.phase === 'standing') {
       describe('The referee is back on his feet.');
@@ -587,12 +635,13 @@ function tick(now) {
       describe(`Pin count ${match.pin.count}.`);
     } else if (match.fighters[0].knockdown && match.fighters[0].knockdown !== previousKnockdown) {
       describe(combatHints ?
-        `Knockdown. Tap ${keys.pin} ${match.fighters[0].knockdown.needed} times to get up. You have four seconds.` :
+        `Knockdown. Tap ${keys.pin} ${match.fighters[0].knockdown.needed} times to get up. ${match.fighters[0].knockdown.mutual ? 'Both down. Automatic rise after six seconds.' : 'You have four seconds.'}` :
         'Knockdown.');
     } else if (previousKnockdown && match.fighters[0].pose === 'rise') {
       describe('Getting up.');
     } else if (match.fighters[0].motion?.kind === 'fall' && match.fighters[0].motion !== previousMotion) {
-      describe('Your opponent shoved you off the turnbuckle.');
+      describe(match.fighters[0].motion.to.surface === 'floor' ?
+        'You were knocked over the ropes.' : 'Your opponent shoved you off the turnbuckle.');
     } else if (!previousOutside && match.outside.elapsed && canRefereeCount(match.referee)) {
       describe('The referee started the countout.');
     } else if (previousOutside && !match.outside.elapsed) {
@@ -640,7 +689,7 @@ function startFight(chosen = selection) {
   stopClock();
   selection = chosen;
   setMatchPresentation();
-  match = createMatch(selection.player, selection.opponent, { difficulty: selection.difficulty });
+  match = createMatch(selection.player, selection.opponent, { difficulty: selection.difficulty, reserveReferee: reserve });
   resultDisplayTime = 0;
   setMode('fight');
   describe('Match started.');
@@ -708,6 +757,7 @@ function setMatchPresentation() {
 
   [player, opponent].forEach((id, index) => {
     avatars[index].src = art.avatars[id];
+    charges[index].setAttribute('aria-label', `${ROSTER[id]} momentum`);
     health[index].setAttribute('aria-label', `${ROSTER[id]} stamina`);
   });
 }
@@ -725,7 +775,7 @@ async function boot(fresh = false) {
       if (screen === 'versus') audio.setTrack('versus', versusOffset);
       else audio.setTrack('crowd');
     }, Object.keys(art.avatars), { open: () => rooms.open(), back: () => rooms.back(), select: (action, id) => rooms.select(action, id) });
-    rooms = createRoomMenu({ art, menu, showPanel: showRoomPanel, home: showMenu,
+    rooms = createRoomMenu({ art, menu, reserveReferee: () => reserve, showPanel: showRoomPanel, home: showMenu,
       focus: button => menu.focusOnline(button), fight: prepareOnlineFight, snapshot: receiveSnapshot,
       presentingPin: () => latestSnapshot?.end?.reason === 'pin' && resultDisplayTime < PIN_RESULT_SECONDS });
     showMenu();

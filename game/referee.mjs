@@ -6,16 +6,16 @@ const DOWN_TIME = 1.8;
 const WATCH_SPEED = 60;
 const EPSILON = 1e-8;
 
-export function createReferee() {
+export function createReferee(reserve = false) {
   return {
     x: RING.width / 2, z: 4, height: RING.height, surface: 'mat', facing: -1, moving: false,
-    phase: 'standing', attacks: 0, changedAt: 0, until: 0, interaction: null, escape: null, watchCorner: null
+    reserve, phase: 'standing', attacks: 0, changedAt: 0, until: 0, interaction: null, escape: null, watchCorner: null
   };
 }
 
 export const canRefereeCount = (referee) => referee.phase === 'standing';
 export const canHitReferee = (referee) => referee.phase === 'standing' || referee.phase === 'staggered';
-export const refereeHasLeft = (referee) => referee.phase === 'fleeing' || referee.phase === 'gone';
+export const refereeHasLeft = (referee) => ['fleeing', 'gone', 'arriving'].includes(referee.phase);
 
 export function walkRefereeAroundFighters(referee, [first, second], dt) {
   const left = Math.min(first.x, second.x) - 22;
@@ -56,6 +56,7 @@ function startEscape(referee, now) {
   const mat = { ...gate.mat, height: RING.height, surface: 'mat' };
   const floor = { ...gate.floor, height: 0, surface: 'floor' };
   const exit = { ...floor, x: exitX };
+  if (referee.reserve) referee.replacementAt = now + 9;
   referee.phase = 'fleeing';
   referee.facing = leftward ? -1 : 1;
   referee.escape = [
@@ -89,6 +90,19 @@ export function hitReferee(referee, now, heavy) {
 }
 
 export function advanceReferee(referee, now) {
+  if (referee.replacementAt && now >= referee.replacementAt) {
+    const t = clamp((now - referee.replacementAt) / 1.25, 0, 1);
+    const enter = clamp((t - 0.6) / 0.4, 0, 1);
+    if (t >= 1) {
+      delete referee.replacementAt;
+      Object.assign(referee, createReferee(), { changedAt: now, x: 7, z: 28, substitute: true });
+    } else {
+      Object.assign(referee, { phase: 'arriving', moving: true, facing: 1, z: 28,
+        x: -73 + 60 * Math.min(1, t / 0.6) + 20 * enter,
+        surface: enter ? 'mat' : 'floor', height: RING.height * enter });
+    }
+    return;
+  }
   if (referee.phase === 'fleeing') {
     let time = now - referee.changedAt;
     for (const [index, { from, to, duration, moving }] of referee.escape.entries()) {

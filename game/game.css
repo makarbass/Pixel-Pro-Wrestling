@@ -1042,3 +1042,30 @@ kbd {
   background: #174638;
 }
 .roster-tile[aria-disabled="true"] { cursor: default; }
+
+.gauges {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  height: var(--portrait-size);
+  grid-template-rows: 1fr clamp(4px, .7vw, 7px);
+  gap: 3px;
+}
+.gauges .health { height: auto; }
+.momentum {
+  margin-inline: 3px;
+  background: #454252;
+  mask-image: repeating-linear-gradient(90deg, #000 0 calc(10% - 1px), transparent calc(10% - 1px) 10%);
+}
+.momentum span {
+  display: block;
+  height: 100%;
+  width: var(--charge, 0%);
+  background: var(--gold);
+}
+.fighter-bot .momentum { transform: scaleX(-1); }
+.momentum[aria-valuenow="100"] span { background: linear-gradient(#fff5c8 40%, var(--gold) 40%); }
+@media (forced-colors: active) {
+  .momentum { background: GrayText; forced-color-adjust: none; }
+  .momentum span, .momentum[aria-valuenow="100"] span { background: Highlight; }
+}

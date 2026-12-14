@@ -1,4 +1,4 @@
-import { hasClinchMoves } from './match.mjs';
+import { canQueuePin, hasClinchMoves } from './match.mjs';
 
 const CHORD_WINDOW = 80;
 const JOYSTICK_DEAD_ZONE = 0.18;
@@ -20,7 +20,7 @@ export const FACE_ACTIONS = { A: 'strike', B: 'throw', X: 'jump', Y: 'context' }
 export function contextAction(match, pinAvailable) {
   const { pin, hold, referee, fighters } = match;
   const refereePin = referee?.interaction;
-  return pin || hasClinchMoves(match, 0) || fighters?.[0]?.knockdown || (hold?.index === 1 && hold.phase === 'clinch') ||
+  return pin || (fighters?.[0] && canQueuePin(match, 0)) || hasClinchMoves(match, 0) || fighters?.[0]?.knockdown || (hold?.index === 1 && hold.phase === 'clinch') ||
     hold?.phase === 'carry' || hold?.phase === 'drag' ||
     (refereePin?.index === 0 && refereePin.phase === 'pin') || pinAvailable ? 'pin' : 'guard';
 }

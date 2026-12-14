@@ -29,7 +29,10 @@
           <div class="scoreboard" id="scoreboard" hidden>
             <div class="fighter fighter-player">
               <img class="fighter-avatar" id="player-avatar" width="22" height="21" alt="">
-              <div class="health" id="player-meter" role="meter" aria-label="Player stamina" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><span></span></div>
+              <div class="gauges">
+                <div class="health" id="player-meter" role="meter" aria-label="Player stamina" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><span></span></div>
+                <div class="momentum" id="player-momentum" role="meter" aria-label="Player momentum" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
+              </div>
             </div>
             <div class="scoreboard-time">
               <time id="timer" datetime="PT2M">
@@ -39,7 +42,10 @@
             </div>
             <div class="fighter fighter-bot">
               <img class="fighter-avatar" id="bot-avatar" width="22" height="21" alt="">
-              <div class="health" id="bot-meter" role="meter" aria-label="Opponent stamina" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><span></span></div>
+              <div class="gauges">
+                <div class="health" id="bot-meter" role="meter" aria-label="Opponent stamina" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><span></span></div>
+                <div class="momentum" id="bot-momentum" role="meter" aria-label="Opponent momentum" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
+              </div>
             </div>
           </div>
           <div class="match-call" id="match-call" aria-hidden="true" hidden>Outside</div>
@@ -87,6 +93,9 @@
                   </button>
                   <button class="menu-option" id="combat-hints-toggle" type="button" data-action="combat-hints" aria-pressed="true">
                     Combat hints <span id="combat-hints-state" aria-hidden="true">On</span>
+                  </button>
+                  <button class="menu-option" id="reserve-toggle" type="button" data-action="reserve" aria-pressed="false">
+                    Reserve referee <span id="reserve-state" aria-hidden="true">Off</span>
                   </button>
                   <button class="menu-option" id="fullscreen-toggle" type="button" data-action="fullscreen" aria-pressed="false" hidden disabled>
                     Fullscreen <span id="fullscreen-state" aria-hidden="true">Off</span>
@@ -172,7 +181,7 @@
           <li><kbd>A</kbd> Irish whip · <kbd>Y</kbd> Roll-up during a grapple</li>
           <li><kbd>A + X</kbd> <span id="gamepad-signature">Signature move</span> <span id="gamepad-cooldown"></span></li>
           <li><kbd>B + X</kbd> Corner or ropes</li>
-          <li><kbd>B + Y</kbd> Block or grab rope</li>
+          <li><kbd>B + Y</kbd> Reverse, block or grab rope</li>
           <li><kbd>X + Y</kbd> Taunt</li>
           <li><kbd>A + Y</kbd> Pause</li>
           <li><kbd>A → B → B</kbd> or <kbd>A → A → B → B</kbd> Combo throw</li>
@@ -184,16 +193,16 @@
           <h2 id="controls-heading">Controls</h2>
           <p class="menu-keys">Menu <kbd>←↑↓→</kbd> <kbd>Enter</kbd> <kbd>Esc</kbd></p>
           <dl id="controls-keys">
-            <div><dt>Move</dt><dd><kbd>WASD</kbd> <span>/</span> <kbd>←↑↓→</kbd></dd></div>
+            <div><dt>Move / crawl</dt><dd><kbd>WASD</kbd> <span>/</span> <kbd>←↑↓→</kbd></dd></div>
             <div><dt>Jump</dt><dd><kbd>I</kbd></dd></div>
             <div><dt>Corner or ring ropes</dt><dd><kbd>E</kbd></dd></div>
             <div><dt>Strike on the mat or in the air</dt><dd><kbd>J</kbd></dd></div>
-            <div><dt>Grapple</dt><dd><kbd>K</kbd></dd></div>
+            <div><dt>Grapple / crawl pin</dt><dd><kbd>K</kbd></dd></div>
             <div><dt>Irish whip / Roll-up</dt><dd><kbd>J</kbd> / <kbd>Space</kbd> <span>in grapple</span></dd></div>
             <div><dt id="grapple-name">Throw</dt><dd><kbd>K</kbd> <span>again</span></dd></div>
             <div><dt id="signature-name">Signature move</dt><dd><kbd>Shift</kbd><span> + </span><kbd>J</kbd> <span id="signature-cooldown"></span></dd></div>
             <div><dt>Combo</dt><dd><kbd>J → K → K</kbd> <span>/</span> <kbd>J → J → K → K</kbd></dd></div>
-            <div><dt>Block or grab the rope</dt><dd><kbd>L</kbd></dd></div>
+            <div><dt>Reverse, block or grab rope</dt><dd><kbd>L</kbd></dd></div>
             <div><dt>Get up, pin or kick out</dt><dd><kbd>Space</kbd></dd></div>
             <div><dt>Taunt</dt><dd><kbd>T</kbd></dd></div>
           </dl>

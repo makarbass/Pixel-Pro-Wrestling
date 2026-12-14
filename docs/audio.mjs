@@ -131,5 +131,21 @@ export function createGameAudio() {
     resumePlayback();
   }
 
-  return { get enabled() { return enabled; }, activate, prepare, setEnabled, setTrack, visibilityChanged };
+  function thump() {
+    if (!enabled || document.hidden || context?.state !== 'running' || !context.createOscillator) return;
+    const oscillator = context.createOscillator();
+    const envelope = context.createGain();
+    const t = context.currentTime;
+    oscillator.frequency.setValueAtTime(125, t);
+    oscillator.frequency.exponentialRampToValueAtTime(42, t + 0.13);
+    envelope.gain.setValueAtTime(0.001, t);
+    envelope.gain.exponentialRampToValueAtTime(0.32, t + 0.006);
+    envelope.gain.exponentialRampToValueAtTime(0.001, t + 0.19);
+    oscillator.connect(envelope);
+    envelope.connect(context.destination);
+    oscillator.start(t);
+    oscillator.stop(t + 0.20);
+  }
+
+  return { thump, get enabled() { return enabled; }, activate, prepare, setEnabled, setTrack, visibilityChanged };
 }

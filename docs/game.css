@@ -1013,3 +1013,59 @@ kbd {
   .gamepad button[data-down] { border-color: Highlight; color: Highlight; }
   .joystick[data-down] .joystick-thumb { border-color: Highlight; }
 }
+
+[data-screen="online"] { align-content: safe center; }
+[data-screen="online"] .menu-options { gap: 6px; }
+[data-screen="online"] .menu-option { min-height: 44px; }
+#room-link { width: min(100%, 32ch); font: inherit; }
+
+.match-menu:has(> .room-presence:not([hidden])) { grid-template-rows: auto 1fr; }
+.room-presence {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: .75rem;
+  padding: .3rem .8rem;
+  background: #151328;
+  color: #eee0f4;
+  font-size: .88rem;
+}
+.room-presence strong { color: var(--menu-green); font-variant-numeric: tabular-nums; }
+[data-screen="online"][data-phase="joined"] .menu-header {
+  align-self: end;
+  justify-content: center;
+  padding: 1.1rem;
+  border: 2px solid var(--menu-green);
+  background: #174638;
+}
+.roster-tile[aria-disabled="true"] { cursor: default; }
+
+.gauges {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  height: var(--portrait-size);
+  grid-template-rows: 1fr clamp(4px, .7vw, 7px);
+  gap: 3px;
+}
+.gauges .health { height: auto; }
+.momentum {
+  margin-inline: 3px;
+  background: #454252;
+  mask-image: repeating-linear-gradient(90deg, #000 0 calc(10% - 1px), transparent calc(10% - 1px) 10%);
+}
+.momentum span {
+  display: block;
+  height: 100%;
+  width: var(--charge, 0%);
+  background: var(--gold);
+}
+.fighter-bot .momentum { transform: scaleX(-1); }
+.momentum[aria-valuenow="100"] span { background: linear-gradient(#fff5c8 40%, var(--gold) 40%); }
+@media (forced-colors: active) {
+  .momentum { background: GrayText; forced-color-adjust: none; }
+  .momentum span, .momentum[aria-valuenow="100"] span { background: Highlight; }
+}

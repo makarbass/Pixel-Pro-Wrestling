@@ -29,7 +29,10 @@
           <div class="scoreboard" id="scoreboard" hidden>
             <div class="fighter fighter-player">
               <img class="fighter-avatar" id="player-avatar" width="22" height="21" alt="">
-              <div class="health" id="player-meter" role="meter" aria-label="Player stamina" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><span></span></div>
+              <div class="gauges">
+                <div class="health" id="player-meter" role="meter" aria-label="Player stamina" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><span></span></div>
+                <div class="momentum" id="player-momentum" role="meter" aria-label="Player momentum" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
+              </div>
             </div>
             <div class="scoreboard-time">
               <time id="timer" datetime="PT2M">
@@ -39,24 +42,40 @@
             </div>
             <div class="fighter fighter-bot">
               <img class="fighter-avatar" id="bot-avatar" width="22" height="21" alt="">
-              <div class="health" id="bot-meter" role="meter" aria-label="Opponent stamina" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><span></span></div>
+              <div class="gauges">
+                <div class="health" id="bot-meter" role="meter" aria-label="Opponent stamina" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><span></span></div>
+                <div class="momentum" id="bot-momentum" role="meter" aria-label="Opponent momentum" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
+              </div>
             </div>
           </div>
           <div class="match-call" id="match-call" aria-hidden="true" hidden>Outside</div>
           <div class="match-menu" id="match-menu" hidden>
             <canvas class="menu-backdrop" id="menu-backdrop" aria-hidden="true" hidden></canvas>
+            <div class="room-presence" id="room-presence" role="status" hidden>
+              <span id="opponent-status"></span><strong id="player-count"></strong>
+            </div>
             <section class="menu-home" data-screen="home" aria-label="Main Menu">
               <p class="menu-title" aria-hidden="true">Pixel Pro <span>Wrestling</span></p>
               <p class="settings-note" id="asset-notice" hidden>Some matches could not load. Choose an available match or reload to try again.</p>
               <div class="menu-options" data-menu-columns="1">
                 <button class="menu-option" type="button" data-action="presets">Preset Match <span aria-hidden="true">▶</span></button>
                 <button class="menu-option" type="button" data-action="custom">Custom Match <span aria-hidden="true">▶</span></button>
+                <button class="menu-option" type="button" data-action="online">Play with a friend <span aria-hidden="true">▶</span></button>
                 <button class="menu-option" type="button" data-action="settings">Settings <span aria-hidden="true">▶</span></button>
               </div>
               <div class="credits">
                 <p>ART AND SOUND BY <a href="https://www.behance.net/gallery/58997495/PIXEL-PRO-WRESTLING">IVAN GLOBIN</a></p>
                 <p>Code by Codex · Version 0.0.1</p>
                 <p><a href="https://github.com/makarbass/Pixel-Pro-Wrestling">Contribute on GitHub</a></p>
+              </div>
+            </section>
+            <section class="menu-page" data-screen="online" aria-labelledby="room-heading" hidden>
+              <div class="menu-header"><h2 id="room-heading" tabindex="-1">Private room</h2></div>
+              <div class="settings-content">
+                <p class="settings-note" id="room-status" role="status"></p>
+                <div class="menu-options" id="room-options" data-menu-columns="1"></div>
+                <p class="settings-note" id="share-status" role="status"></p>
+                <input id="room-link" aria-label="Invitation link" readonly hidden>
               </div>
             </section>
             <section class="menu-page" data-screen="settings" aria-labelledby="settings-heading" hidden>
@@ -69,8 +88,14 @@
                   <button class="menu-option" id="sound-toggle" type="button" data-action="sound" aria-pressed="true">
                     Sound <span id="sound-state" aria-hidden="true">On</span>
                   </button>
+                  <button class="menu-option" type="button" data-action="difficulty">
+                    CPU difficulty <span id="difficulty-state" aria-live="polite">Pro</span>
+                  </button>
                   <button class="menu-option" id="combat-hints-toggle" type="button" data-action="combat-hints" aria-pressed="true">
                     Combat hints <span id="combat-hints-state" aria-hidden="true">On</span>
+                  </button>
+                  <button class="menu-option" id="reserve-toggle" type="button" data-action="reserve" aria-pressed="false">
+                    Reserve referee <span id="reserve-state" aria-hidden="true">Off</span>
                   </button>
                   <button class="menu-option" id="fullscreen-toggle" type="button" data-action="fullscreen" aria-pressed="false" hidden disabled>
                     Fullscreen <span id="fullscreen-state" aria-hidden="true">Off</span>
@@ -106,7 +131,7 @@
               <div class="match-tiles" id="arena-tiles" data-menu-columns="2"></div>
             </section>
             <section class="versus" data-screen="versus" aria-labelledby="versus-arena" hidden>
-              <h2 id="versus-arena" tabindex="-1" aria-describedby="versus-player-name versus-opponent-name"></h2>
+              <h2 id="versus-arena" tabindex="-1" aria-describedby="versus-player-name versus-opponent-name versus-difficulty"></h2>
               <div class="versus-card">
                 <div class="versus-fighter versus-player">
                   <span class="versus-art" id="versus-player-art"></span>
@@ -118,7 +143,7 @@
                   <p id="versus-opponent-name"></p>
                 </div>
               </div>
-              <p class="versus-count" id="versus-count">Fight in 7</p>
+              <p class="versus-count"><span id="versus-difficulty" hidden></span><span id="versus-count">Fight in 7</span></p>
             </section>
           </div>
           <div class="overlay" id="overlay">
@@ -153,9 +178,10 @@
         </div>
 
         <ul class="gamepad-guide" id="gamepad-guide" aria-label="Button combinations" hidden>
+          <li><kbd>A</kbd> Irish whip · <kbd>Y</kbd> Roll-up during a grapple</li>
           <li><kbd>A + X</kbd> <span id="gamepad-signature">Signature move</span> <span id="gamepad-cooldown"></span></li>
           <li><kbd>B + X</kbd> Corner or ropes</li>
-          <li><kbd>B + Y</kbd> Block or grab rope</li>
+          <li><kbd>B + Y</kbd> Reverse, block or grab rope</li>
           <li><kbd>X + Y</kbd> Taunt</li>
           <li><kbd>A + Y</kbd> Pause</li>
           <li><kbd>A → B → B</kbd> or <kbd>A → A → B → B</kbd> Combo throw</li>
@@ -167,15 +193,16 @@
           <h2 id="controls-heading">Controls</h2>
           <p class="menu-keys">Menu <kbd>←↑↓→</kbd> <kbd>Enter</kbd> <kbd>Esc</kbd></p>
           <dl id="controls-keys">
-            <div><dt>Move</dt><dd><kbd>WASD</kbd> <span>/</span> <kbd>←↑↓→</kbd></dd></div>
+            <div><dt>Move / crawl</dt><dd><kbd>WASD</kbd> <span>/</span> <kbd>←↑↓→</kbd></dd></div>
             <div><dt>Jump</dt><dd><kbd>I</kbd></dd></div>
             <div><dt>Corner or ring ropes</dt><dd><kbd>E</kbd></dd></div>
             <div><dt>Strike on the mat or in the air</dt><dd><kbd>J</kbd></dd></div>
-            <div><dt>Grapple</dt><dd><kbd>K</kbd></dd></div>
+            <div><dt>Grapple / crawl pin</dt><dd><kbd>K</kbd></dd></div>
+            <div><dt>Irish whip / Roll-up</dt><dd><kbd>J</kbd> / <kbd>Space</kbd> <span>in grapple</span></dd></div>
             <div><dt id="grapple-name">Throw</dt><dd><kbd>K</kbd> <span>again</span></dd></div>
             <div><dt id="signature-name">Signature move</dt><dd><kbd>Shift</kbd><span> + </span><kbd>J</kbd> <span id="signature-cooldown"></span></dd></div>
             <div><dt>Combo</dt><dd><kbd>J → K → K</kbd> <span>/</span> <kbd>J → J → K → K</kbd></dd></div>
-            <div><dt>Block or grab the rope</dt><dd><kbd>L</kbd></dd></div>
+            <div><dt>Reverse, block or grab rope</dt><dd><kbd>L</kbd></dd></div>
             <div><dt>Get up, pin or kick out</dt><dd><kbd>Space</kbd></dd></div>
             <div><dt>Taunt</dt><dd><kbd>T</kbd></dd></div>
           </dl>

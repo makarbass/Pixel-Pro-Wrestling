@@ -1,19 +1,35 @@
 import { clamp } from './arena.mjs';
 import { canReachRopes } from './match.mjs';
-import { canRefereeCount } from './referee.mjs';
+import { canRefereeCount, refereeHasLeft } from './referee.mjs';
 
 const GAP = 4;
 
 export function getFighterProgress(match, keys) {
   if (match.end) return null;
-  const { pin, fighters, referee, elapsed } = match;
+  const { pin, hold, fighters, referee, elapsed } = match;
   if (pin) {
+    const counting = canRefereeCount(referee) && !pin.waiting;
     const ropeHint = pin.attacker === 1 && canReachRopes(fighters[0]) ? `${keys.ropeBreak} · Grab rope` : '';
+    if (fighters[1 - pin.attacker].health === 0) {
+      const instruction = counting ? `Count ${pin.count}/3` :
+        refereeHasLeft(referee) && !referee.replacementAt ? 'No count' : 'Waiting for referee';
+      return { kind: 'count', fighter: 1 - pin.attacker, label: 'Referee count', role: 'meter',
+        value: pin.count, max: 3, fill: pin.count / 3, instruction, detail: ropeHint };
+    }
     return {
       kind: 'pin', fighter: 1 - pin.attacker, label: 'Pin pressure', role: 'meter',
       value: Math.ceil(pin.pressure * 100), max: 100, fill: pin.pressure,
       instruction: `Tap ${keys.pin} · ${pin.attacker === 0 ? 'Keep pin' : 'Kick out'}`,
-      detail: [ropeHint, canRefereeCount(referee) ? '' : 'No count'].filter(Boolean).join(' · ')
+      detail: [ropeHint, counting ? '' : 'No count'].filter(Boolean).join(' · ')
+    };
+  }
+  if (hold?.phase === 'carry' || hold?.phase === 'drag') {
+    const { escape, needed } = hold;
+    return {
+      kind: 'escape', fighter: 1 - hold.index, label: 'Escape progress', role: 'progressbar',
+      value: escape, max: needed, fill: escape / needed,
+      instruction: hold.index === 1 ? `Tap ${keys.pin} · Escape` : '',
+      detail: `${escape}/${needed}`, valueText: `${escape} of ${needed} taps`
     };
   }
   const { knockdown } = fighters[0];
@@ -22,7 +38,7 @@ export function getFighterProgress(match, keys) {
   const seconds = Math.max(0, Math.ceil(deadline - elapsed - 1e-8));
   return {
     kind: 'rise', fighter: 0, label: 'Get-up progress', role: 'progressbar', value: taps, max: needed,
-    fill: taps / needed, instruction: `Tap ${keys.pin} · Get up`, detail: `${taps}/${needed} · ${seconds}s`,
+    fill: taps / needed, instruction: `Tap ${keys.pin} · Get up`, detail: `${taps}/${needed} · ${knockdown.mutual ? 'Auto ' : ''}${seconds}s`,
     valueText: `${taps} of ${needed} taps, ${seconds} seconds left`
   };
 }
@@ -141,7 +157,7 @@ export function createFighterProgress(root, canvas, scoreboard) {
         fill = progress.fill;
         meter.style.setProperty('--progress-fill', `${fill * 100}%`);
       }
-      updateText(instruction, hintsEnabled ? progress.instruction : '');
+      updateText(instruction, hintsEnabled || progress.kind === 'count' ? progress.instruction : '');
       updateText(detail, hintsEnabled ? progress.detail : '');
       size ??= root.getBoundingClientRect();
       const { x, y } = progressPosition(ring, anchor.fighter, size, scoreboardBottom, anchor.count);

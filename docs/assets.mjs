@@ -3,19 +3,24 @@ import { ROSTER } from './roster.mjs';
 
 const asset = (name) => new URL(`assets/${name}`, import.meta.url);
 const fighterPoses = [
-  'idle', 'walk', 'run', 'block', 'strike', 'throw', 'clinch', 'held', 'hit', 'down',
+  'idle', 'walk', 'run', 'block', 'strike', 'throw', 'bodyPress', 'clothesline', 'clinch', 'held', 'hit', 'down',
   'rise', 'pin', 'lean', 'rebound', 'jump', 'dive', 'land', 'climb', 'perch', 'descend',
-  'fall', 'exit', 'enter', 'taunt', 'signature', 'grappling', 'caughtVertical', 'caughtLow',
-  'caughtSide', 'caughtPress', 'caughtShoulder', 'caughtBody', 'caughtOverhead', 'caughtHip'
+  'fall', 'exit', 'enter', 'taunt', 'signature', 'catch', 'roll', 'rollDown',
+  'carry', 'carried', 'drag', 'dragged', 'toss', 'grappling', 'caughtVertical', 'caughtLow',
+  'elbows', 'crawl', 'matCover', 'hook', 'hooked', 'caughtSide', 'caughtPress', 'caughtShoulder', 'caughtBody', 'caughtOverhead', 'caughtHip'
 ];
 const refereePoses = ['idle', 'walk', 'ready', 'slap', 'count', 'finish'];
 
-function loadImage(filename) {
+export class ArtLoadError extends Error {}
+
+function loadImage(filename, version) {
+  const url = asset(filename);
+  if (version) url.searchParams.set('v', version);
   return new Promise((resolve, reject) => {
     const image = new Image();
     image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error(`Unable to load ${filename}`));
-    image.src = asset(filename);
+    image.onerror = () => reject(new ArtLoadError(`Could not open ${filename}. Try again.`));
+    image.src = url;
   });
 }
 
@@ -42,7 +47,7 @@ function checkClips(clips, id, poses, atlas) {
   }
 }
 
-async function loadArena(id, arena) {
+async function loadArena(id, arena, image) {
   const { name, size, mat, ropes, ringside, crowd } = arena;
   if (!name || !numbers(size, 2) || !Array.isArray(mat) || mat.length !== 4 || !mat.every(p => numbers(p, 2)) ||
       !numbers(ringside?.inner, 2) || !numbers(ringside.outer, 2) || !numbers(ringside.apron, 2) ||
@@ -58,7 +63,7 @@ async function loadArena(id, arena) {
     }
   }
   const [base, apron, audience] = await Promise.all([
-    loadImage(`${id}.png`), loadImage(`${id}-apron.png`), loadImage(`${id}-crowd.png`)
+    image(`${id}.png`), image(`${id}-apron.png`), image(`${id}-crowd.png`)
   ]);
   const [, , w, h] = crowd.rect;
   if (base.naturalWidth !== size[0] || base.naturalHeight !== size[1] || w <= 0 || h <= 0 ||
@@ -79,22 +84,37 @@ async function loadAvailable(ids, load) {
   return Object.fromEntries(entries);
 }
 
-export async function loadArt() {
-  const response = await fetch(asset('frames.json'));
-  if (!response.ok) throw new Error('Unable to load sprite data');
-  const { arenas, clips, strides } = await response.json();
-  const atlas = await loadImage('wrestlers.png');
-  checkClips(clips, 'ref', refereePoses, atlas);
+export async function loadArt({ fresh = false } = {}) {
+  const response = await fetch(asset('frames.json'), { cache: fresh ? 'reload' : 'no-cache' })
+    .catch(cause => { throw new ArtLoadError('Could not download frames.json. Try again.', { cause }); });
+  if (!response.ok) throw new ArtLoadError(`Could not download frames.json (HTTP ${response.status}). Try again.`);
+  const data = await response.json()
+    .catch(cause => { throw new ArtLoadError('Could not read frames.json. Try again.', { cause }); });
+  if (!data?.arenas || !data.clips) throw new ArtLoadError('The game data in frames.json is incomplete. Try again.');
+  const { arenas, clips, strides, atlas: atlasInfo } = data;
+  const version = fresh ? `${atlasInfo?.revision ?? ''}-${Date.now()}` : atlasInfo?.revision;
+  const image = filename => loadImage(filename, version);
+  const atlas = await image('wrestlers.png');
+  if (atlasInfo && (!numbers(atlasInfo.size, 2) ||
+      atlas.naturalWidth !== atlasInfo.size[0] || atlas.naturalHeight !== atlasInfo.size[1])) {
+    throw new ArtLoadError('wrestlers.png and frames.json are from different builds. Try again.');
+  }
+  try {
+    checkClips(clips, 'ref', refereePoses, atlas);
+  } catch (cause) {
+    throw new ArtLoadError('Could not open the referee sprites in wrestlers.png. Try again.', { cause });
+  }
   const [availableArenas, avatars] = await Promise.all([
-    loadAvailable(Object.keys(arenas), id => loadArena(id, arenas[id])),
+    loadAvailable(Object.keys(arenas), id => loadArena(id, arenas[id], image)),
     loadAvailable(Object.keys(ROSTER), async id => {
       checkClips(clips, id, fighterPoses, atlas);
-      const portrait = await loadImage(`${id}-avatar.png`).catch(() => loadImage(`${id}-profile.png`));
+      if (id === 'taker') checkClips(clips, id, ['sitUp'], atlas);
+      if (id === 'yokozuna') checkClips(clips, id, ['cornerDrop'], atlas);
+      const portrait = await image(`${id}-avatar.png`).catch(() => image(`${id}-profile.png`));
       return portrait.src;
     })
   ]);
-  if (!Object.keys(availableArenas).length || Object.keys(avatars).length < 2) {
-    throw new Error('A match requires a working arena and two wrestlers');
-  }
+  if (!Object.keys(availableArenas).length) throw new ArtLoadError('Could not open the arena images. Try again.');
+  if (Object.keys(avatars).length < 2) throw new ArtLoadError('Could not open enough wrestler sprites. Try again.');
   return { arenas: availableArenas, atlas, avatars, clips, strides };
 }
